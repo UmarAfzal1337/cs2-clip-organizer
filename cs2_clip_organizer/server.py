@@ -34,6 +34,7 @@ from .gsi_tracker import GSITracker
 from .models import (
     AnalyzerEngine,
     AppConfig,
+    ApplyJobStatus,
     BatchClipProposal,
     BatchJobStatus,
     ClipMetadata,
@@ -135,6 +136,7 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
     jobs_lock = threading.Lock()
     batch_jobs: dict[str, BatchJobStatus] = {}
     batch_cancel_events: dict[str, threading.Event] = {}
+    apply_jobs: dict[str, ApplyJobStatus] = {}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -616,6 +618,71 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                 errors.append({"source_path": item.source_path, "error": str(exc)})
 
         return {"applied_count": len(applied), "applied": applied, "errors": errors}
+
+    @app.post("/api/batch/apply-async")
+    def start_apply_batch_async(req: ApplyRequest) -> dict[str, Any]:
+        if not req.items:
+            raise HTTPException(status_code=400, detail="No clips selected to apply.")
+
+        cfg = config_manager.config
+        job_id = uuid.uuid4().hex[:10]
+        mode = req.items[0].mode
+        job = ApplyJobStatus(
+            job_id=job_id,
+            status="queued",
+            mode=mode,
+            total=len(req.items),
+            completed=0,
+            applied_count=0,
+            failed_count=0,
+        )
+        with jobs_lock:
+            apply_jobs[job_id] = job
+
+        def _transfer_worker() -> None:
+            with jobs_lock:
+                job.status = "running"
+            try:
+                for item in req.items:
+                    src = Path(item.source_path)
+                    with jobs_lock:
+                        job.current_file = src.name
+                    try:
+                        entry = file_organizer.apply_operation(
+                            source_path=src,
+                            metadata=item.metadata,
+                            mode=item.mode,
+                            output_dir=item.output_dir,
+                            group_by_map=item.group_by_map,
+                            template=cfg.filename_template,
+                            date_format=cfg.date_format,
+                            folder_name=item.folder_name,
+                        )
+                        watcher.mark_ignored(Path(entry.dest_path))
+                        with jobs_lock:
+                            job.applied_count += 1
+                            job.applied_source_paths.append(item.source_path)
+                            job.completed += 1
+                    except Exception as exc:
+                        with jobs_lock:
+                            job.failed_count += 1
+                            job.errors.append({"source_path": item.source_path, "error": str(exc)})
+                            job.completed += 1
+            finally:
+                with jobs_lock:
+                    job.current_file = ""
+                    job.status = "completed"
+
+        threading.Thread(target=_transfer_worker, daemon=True).start()
+        return job.model_dump()
+
+    @app.get("/api/batch/apply-jobs/{job_id}")
+    def get_apply_batch_job(job_id: str) -> dict[str, Any]:
+        with jobs_lock:
+            job = apply_jobs.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Apply transfer job not found")
+            return job.model_dump()
 
     # --- History & Undo ---
 

@@ -838,12 +838,21 @@
   $("btn-apply-batch").addEventListener("click", async () => {
     const selected = state.proposals.filter((p) => p.selected);
     if (!selected.length) return;
-    try {
-      const mode = $("batch-mode").value;
-      const outputDir = $("batch-output-dir").value.trim();
-      const groupByMap = $("batch-group-map").checked;
 
-      const res = await api("/api/batch/apply", {
+    const btn = $("btn-apply-batch");
+    const mode = $("batch-mode").value;
+    const outputDir = $("batch-output-dir").value.trim();
+    const groupByMap = $("batch-group-map").checked;
+    const verb = mode === "copy" ? "Copying" : mode === "move" ? "Moving" : "Renaming";
+
+    btn.disabled = true;
+    $("apply-progress-wrap").classList.remove("hidden");
+    $("apply-progress-bar").style.width = "3%";
+    $("apply-progress-pct").textContent = "0%";
+    $("apply-progress-label").textContent = `${verb} 0/${selected.length} clips…`;
+
+    try {
+      const job = await api("/api/batch/apply-async", {
         method: "POST",
         body: JSON.stringify({
           items: selected.map((p) => ({
@@ -856,15 +865,43 @@
           })),
         }),
       });
-      const errNote = res.errors?.length ? ` (${res.errors.length} failed)` : "";
-      showToast(`Applied ${res.applied_count} clip(s) successfully!${errNote}`, res.errors?.length ? "error" : "success");
-      state.proposals = state.proposals.filter((p) => !p.selected);
-      renderBatchTable();
-      loadHistory();
+      pollApplyJob(job.job_id);
     } catch (err) {
+      updateApplyCount();
       showToast(`Apply failed: ${err.message}`, "error");
     }
   });
+
+  async function pollApplyJob(jobId) {
+    try {
+      const job = await api(`/api/batch/apply-jobs/${jobId}`);
+      const pct = job.total ? Math.round((job.completed / job.total) * 100) : 100;
+      const verb = job.mode === "copy" ? "Copied" : job.mode === "move" ? "Moved" : "Renamed";
+      const errNote = job.failed_count ? ` • ${job.failed_count} failed` : "";
+
+      $("apply-progress-bar").style.width = `${pct}%`;
+      $("apply-progress-pct").textContent = `${pct}%`;
+
+      if (job.status === "completed") {
+        $("apply-progress-label").textContent = `${verb} ${job.applied_count}/${job.total} clip(s) transferred${errNote}`;
+        const appliedSet = new Set(job.applied_source_paths || []);
+        state.proposals = state.proposals.filter((p) => !appliedSet.has(p.source_path));
+        renderBatchTable();
+        loadHistory();
+        showToast(
+          `${verb} ${job.applied_count}/${job.total} clip(s) successfully!${errNote}`,
+          job.failed_count ? "error" : "success"
+        );
+      } else {
+        const cur = job.current_file ? ` — ${job.current_file}` : "";
+        $("apply-progress-label").textContent = `${verb} ${job.completed}/${job.total} clips${errNote}${cur}`;
+        setTimeout(() => pollApplyJob(jobId), 350);
+      }
+    } catch (err) {
+      updateApplyCount();
+      showToast(`Transfer progress error: ${err.message}`, "error");
+    }
+  }
 
   // --- History & Undo ---
   async function loadHistory() {

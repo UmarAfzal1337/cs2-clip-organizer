@@ -237,6 +237,18 @@
             Review or tweak any detected Map, Kill Count, Weapon, Clutch, or Date before clicking <strong>Apply Selected</strong>.
             Every change is reversible from the History tab.
           </p>
+
+          <!-- Apply / Transfer Completion Bar -->
+          <div id="apply-progress-wrap" class="progress-wrap hidden" style="margin-top: 0; margin-bottom: 14px;">
+            <div class="progress-header">
+              <span id="apply-progress-label">Transferring clips…</span>
+              <span id="apply-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="apply-progress-bar" class="progress-bar" style="width: 0%"></div>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table class="data-table">
               <thead>

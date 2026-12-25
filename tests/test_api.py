@@ -239,3 +239,60 @@ def test_batch_analysis_stop_button_cancels_cleanly_and_keeps_progress(tmp_path:
     assert 1 <= final_job["completed"] < len(clips)
     assert len(final_job["proposals"]) == final_job["completed"]
 
+
+def test_apply_async_tracks_transfer_progress(tmp_path: Path):
+    data_dir = tmp_path / "app_data"
+    clips_dir = tmp_path / "clips"
+    out_dir = tmp_path / "out"
+    clips_dir.mkdir()
+
+    c1 = clips_dir / "raw_1.mp4"
+    c2 = clips_dir / "raw_2.mp4"
+    c1.write_bytes(b"video1")
+    c2.write_bytes(b"video2")
+
+    app = create_app(data_dir=data_dir, start_watcher=False)
+    client = TestClient(app)
+
+    start_resp = client.post(
+        "/api/batch/apply-async",
+        json={
+            "items": [
+                {
+                    "source_path": str(c1),
+                    "metadata": {"map_name": "Mirage", "kills": 3, "weapon": "AK47", "date": "2026-12-25", "source": "gemini"},
+                    "mode": "copy",
+                    "output_dir": str(out_dir),
+                    "group_by_map": True,
+                },
+                {
+                    "source_path": str(c2),
+                    "metadata": {"map_name": "Inferno", "kills": 4, "weapon": "AWP", "date": "2026-12-25", "clutch": "1v2Clutch", "source": "gemini"},
+                    "mode": "copy",
+                    "output_dir": str(out_dir),
+                    "group_by_map": True,
+                },
+            ]
+        },
+    )
+    assert start_resp.status_code == 200
+    job_id = start_resp.json()["job_id"]
+
+    final = None
+    for _ in range(40):
+        poll = client.get(f"/api/batch/apply-jobs/{job_id}").json()
+        if poll["status"] == "completed":
+            final = poll
+            break
+        time.sleep(0.05)
+
+    assert final is not None
+    assert final["total"] == 2
+    assert final["completed"] == 2
+    assert final["applied_count"] == 2
+    assert final["failed_count"] == 0
+    assert set(final["applied_source_paths"]) == {str(c1), str(c2)}
+    assert (out_dir / "Mirage" / "2026-12-25_Mirage_3K_AK47.mp4").exists()
+    assert (out_dir / "Inferno" / "2026-12-25_Inferno_4K_AWP_1v2Clutch.mp4").exists()
+
+

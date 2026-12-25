@@ -123,3 +123,19 @@ class BatchJobStatus(BaseModel):
     current_file: str = ""
     proposals: list[BatchClipProposal] = Field(default_factory=list)
     error: str | None = None
+
+
+class ApplyJobStatus(BaseModel):
+    """Progress and results for an asynchronous file transfer (rename/copy/move) job."""
+
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    mode: FolderMode = "rename"
+    total: int = 0
+    completed: int = 0
+    applied_count: int = 0
+    failed_count: int = 0
+    current_file: str = ""
+    applied_source_paths: list[str] = Field(default_factory=list)
+    errors: list[dict[str, str]] = Field(default_factory=list)
+
