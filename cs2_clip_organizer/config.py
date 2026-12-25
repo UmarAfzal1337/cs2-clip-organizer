@@ -42,10 +42,10 @@ def default_watch_folders() -> list[WatchFolderConfig]:
         ),
         WatchFolderConfig(
             id="medal-default",
-            name="Medal TV Clips (Safe Copy)",
+            name="Medal TV Clips",
             path=medal_path,
             preset="medal",
-            mode="copy",
+            mode="move",
             output_dir=medal_out,
             group_by_map=True,
             enabled=True,

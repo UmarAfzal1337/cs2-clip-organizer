@@ -79,8 +79,8 @@
               <span id="watcher-badge" class="badge">Checking…</span>
             </div>
             <p class="card-desc">
-              New clips saved by <strong>NVIDIA Instant Replay</strong> are renamed in place;
-              <strong>Medal TV</strong> clips are safely copied to your organized folder so Medal's library never breaks.
+              New clips are organized automatically per folder rule — <strong>Cut / Move</strong> to an organized folder (no duplicates),
+              <strong>Rename in place</strong>, or <strong>Copy</strong> to keep originals intact.
             </p>
             <div id="watched-folders-list" class="folder-status-list"></div>
 
@@ -173,9 +173,9 @@
             <div class="field span-3">
               <label for="batch-mode">Organization Mode</label>
               <select id="batch-mode">
-                <option value="rename">Rename in place (NVIDIA)</option>
-                <option value="copy">Copy to organized folder (Medal Safe)</option>
-                <option value="move">Move to organized folder</option>
+                <option value="move" selected>Cut / Move to organized folder (No Duplicates)</option>
+                <option value="rename">Rename in place (Same Folder)</option>
+                <option value="copy">Copy to organized folder (Keep Original)</option>
               </select>
             </div>
 

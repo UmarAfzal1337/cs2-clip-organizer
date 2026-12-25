@@ -268,7 +268,11 @@ class ClipWatcherService:
                 folder_name=folder_cfg.name,
             )
             self.mark_ignored(Path(entry.dest_path))
-            action_verb = "Copied" if folder_cfg.mode == "copy" else "Renamed"
+            action_verb = (
+                "Copied"
+                if folder_cfg.mode == "copy"
+                else ("Moved" if folder_cfg.mode == "move" else "Renamed")
+            )
             self._log_event(
                 f"{action_verb} {clip_path.name} → {Path(entry.dest_path).name}",
                 level="success",

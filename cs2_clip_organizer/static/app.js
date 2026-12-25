@@ -171,7 +171,8 @@
     } else {
       folderList.innerHTML = folders
         .map((f) => {
-          const modeLabel = f.mode === "copy" ? "SAFE COPY" : f.mode.toUpperCase();
+          const modeLabel =
+            f.mode === "move" ? "CUT / MOVE" : f.mode === "copy" ? "COPY" : "RENAME";
           const statusBadge =
             f.status === "watching"
               ? '<span class="badge emerald">Watching</span>'
@@ -238,7 +239,8 @@
       '<option value="">— Pick a saved folder —</option>' +
       folders
         .map((f, idx) => {
-          const modeTag = f.mode === "copy" ? "Safe Copy" : f.mode;
+          const modeTag =
+            f.mode === "move" ? "Cut / Move" : f.mode === "copy" ? "Copy" : "Rename";
           const label = f.name.toLowerCase().includes(modeTag.toLowerCase())
             ? f.name
             : `${f.name} (${modeTag})`;
@@ -415,9 +417,9 @@
           <div class="field span-2">
             <label>Action Mode</label>
             <select class="fe-mode">
-              <option value="rename" ${f.mode === "rename" ? "selected" : ""}>Rename in place</option>
-              <option value="copy" ${f.mode === "copy" ? "selected" : ""}>Copy to output folder (Safe)</option>
-              <option value="move" ${f.mode === "move" ? "selected" : ""}>Move to output folder</option>
+              <option value="move" ${f.mode === "move" ? "selected" : ""}>Cut / Move to output folder (No Duplicates)</option>
+              <option value="rename" ${f.mode === "rename" ? "selected" : ""}>Rename in place (Same Folder)</option>
+              <option value="copy" ${f.mode === "copy" ? "selected" : ""}>Copy to output folder (Keep Original)</option>
             </select>
           </div>
           <div class="field span-3">
@@ -487,9 +489,9 @@
         } else {
           current.push({
             id: `medal-${Date.now().toString(36)}`,
-            name: "Medal TV Clips (Safe Copy)",
+            name: "Medal TV Clips",
             preset: "medal",
-            mode: "copy",
+            mode: "move",
             path: detected.medal.path,
             output_dir: "",
             group_by_map: true,
