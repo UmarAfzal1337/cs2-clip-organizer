@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 FolderMode = Literal["rename", "copy", "move"]
 RecorderPreset = Literal["nvidia", "medal", "custom"]
 AnalyzerEngine = Literal["auto", "gemini", "offline"]
+SpeedPreset = Literal["fast", "balanced", "thorough"]
 
 
 class WatchFolderConfig(BaseModel):
@@ -112,10 +113,13 @@ class BatchJobStatus(BaseModel):
     """Progress and results for an asynchronous backlog analysis job."""
 
     job_id: str
-    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    status: Literal["queued", "running", "completed", "cancelled", "failed"] = "queued"
     engine_used: str = ""
+    speed_preset: str = "fast"
+    concurrency: int = 4
     total: int = 0
     completed: int = 0
+    cache_hits: int = 0
     current_file: str = ""
     proposals: list[BatchClipProposal] = Field(default_factory=list)
     error: str | None = None

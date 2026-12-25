@@ -151,6 +151,26 @@
             </div>
 
             <div class="field span-2">
+              <label for="batch-speed">Speed Mode</label>
+              <select id="batch-speed">
+                <option value="fast" selected>Fast (HUD Contact Sheet + Minimal Thinking — Recommended)</option>
+                <option value="balanced">Balanced (8 Frames + Low Thinking)</option>
+                <option value="thorough">Max Accuracy (14 Frames + Medium Thinking)</option>
+              </select>
+            </div>
+
+            <div class="field span-2">
+              <label for="batch-concurrency">Parallel Workers</label>
+              <select id="batch-concurrency">
+                <option value="1">1 clip at a time (Sequential)</option>
+                <option value="2">2 clips in parallel</option>
+                <option value="4" selected>4 clips in parallel (Recommended)</option>
+                <option value="6">6 clips in parallel (Fast)</option>
+                <option value="8">8 clips in parallel (Max — Paid Tier)</option>
+              </select>
+            </div>
+
+            <div class="field span-3">
               <label for="batch-mode">Organization Mode</label>
               <select id="batch-mode">
                 <option value="rename">Rename in place (NVIDIA)</option>
@@ -159,7 +179,7 @@
               </select>
             </div>
 
-            <div class="field span-2">
+            <div class="field span-3">
               <label for="batch-output-dir">Output Folder (for Copy / Move)</label>
               <div class="input-with-btn">
                 <input id="batch-output-dir" type="text" placeholder="C:\Users\You\Videos\CS2_Organized" />
@@ -177,9 +197,18 @@
               <input id="batch-group-map" type="checkbox" />
               Sort into Map subfolders (e.g. <code>Mirage/</code>)
             </label>
+            <label class="checkbox-inline">
+              <input id="batch-skip-organized" type="checkbox" checked />
+              Skip already-organized clips
+            </label>
+            <label class="checkbox-inline">
+              <input id="batch-use-cache" type="checkbox" checked />
+              Use analysis cache
+            </label>
             <div class="spacer"></div>
             <button id="btn-scan-folder" class="btn btn-secondary">1. Scan Folder</button>
             <button id="btn-analyze-clips" class="btn btn-primary" disabled>2. Analyze Clips</button>
+            <button id="btn-stop-analysis" class="btn btn-danger hidden">Stop Analysis</button>
           </div>
 
           <!-- Progress Bar -->

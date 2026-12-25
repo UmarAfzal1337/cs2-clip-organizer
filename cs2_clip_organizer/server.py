@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -37,12 +39,15 @@ from .models import (
     ClipMetadata,
     FolderMode,
     ScannedClip,
+    SpeedPreset,
 )
 from .system_utils import detect_recorder_folders, open_folder_dialog
 from .video_analyzer import (
     HAS_GENAI,
     HAS_OPENCV,
     RECOMMENDED_GEMINI_MODELS,
+    AnalysisCache,
+    AnalysisCancelledError,
     VideoAnalyzer,
     list_available_gemini_models,
     probe_video_duration,
@@ -51,15 +56,35 @@ from .watcher import ClipWatcherService
 
 STATIC_DIR = Path(__file__).parent / "static"
 
+_KNOWN_MAPS_PATTERN = "|".join(re.escape(m) for m in sorted(KNOWN_MAPS_LIST, key=len, reverse=True))
+_ORGANIZED_FILENAME_RE = re.compile(
+    rf"^20\d{{2}}-\d{{2}}-\d{{2}}_({_KNOWN_MAPS_PATTERN})(_|$)",
+    re.IGNORECASE,
+)
+
+
+def _looks_already_organized(path: Path, organized_paths: set[str]) -> bool:
+    """Detect whether a clip was already renamed/organized by this tool."""
+    try:
+        if str(path.resolve()) in organized_paths:
+            return True
+    except OSError:
+        pass
+    return bool(_ORGANIZED_FILENAME_RE.match(path.stem))
+
 
 class ScanRequest(BaseModel):
     folder_path: str
     recursive: bool = False
+    skip_organized: bool = True
 
 
 class AnalyzeRequest(BaseModel):
     file_paths: list[str]
     engine: AnalyzerEngine = "auto"
+    speed_preset: SpeedPreset = "fast"
+    concurrency: int = Field(default=4, ge=1, le=8)
+    use_cache: bool = True
     mode: FolderMode = "rename"
     output_dir: str = ""
     group_by_map: bool = False
@@ -106,8 +131,10 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
         file_organizer=file_organizer,
     )
 
+    analysis_cache = AnalysisCache(data_dir=config_manager.data_dir)
     jobs_lock = threading.Lock()
     batch_jobs: dict[str, BatchJobStatus] = {}
+    batch_cancel_events: dict[str, threading.Event] = {}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -347,27 +374,50 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
         if not folder.exists() or not folder.is_dir():
             raise HTTPException(status_code=404, detail=f"Folder not found: {folder}")
 
-        iterator = folder.rglob("*") if req.recursive else folder.iterdir()
-        clips: list[ScannedClip] = []
-        date_fmt = config_manager.config.date_format
+        organized_paths: set[str] = set()
+        if req.skip_organized:
+            for entry in file_organizer.list_history(limit=2000):
+                if not entry.undone:
+                    try:
+                        organized_paths.add(str(Path(entry.dest_path).resolve()))
+                    except OSError:
+                        pass
 
-        for entry in sorted(iterator, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+        iterator = folder.rglob("*") if req.recursive else folder.iterdir()
+        video_entries: list[tuple[float, int, Path]] = []
+        skipped_organized = 0
+
+        for entry in iterator:
             if not entry.is_file() or entry.suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
+            if req.skip_organized and _looks_already_organized(entry, organized_paths):
+                skipped_organized += 1
+                continue
             try:
-                size_mb = round(entry.stat().st_size / (1024 * 1024), 2)
+                st = entry.stat()
+                video_entries.append((st.st_mtime, st.st_size, entry))
             except OSError:
-                size_mb = 0.0
-            clips.append(
-                ScannedClip(
-                    path=str(entry),
-                    filename=entry.name,
-                    size_mb=size_mb,
-                    duration_sec=probe_video_duration(entry),
-                    recorded_date=extract_date_from_file(entry, date_format=date_fmt),
-                )
+                continue
+
+        video_entries.sort(key=lambda item: item[0], reverse=True)
+        date_fmt = config_manager.config.date_format
+
+        clips = [
+            ScannedClip(
+                path=str(entry),
+                filename=entry.name,
+                size_mb=round(size_bytes / (1024 * 1024), 2),
+                duration_sec=None,  # Probed lazily during analysis so scanning hundreds of clips is instant
+                recorded_date=extract_date_from_file(entry, date_format=date_fmt),
             )
-        return {"folder": str(folder), "count": len(clips), "clips": [c.model_dump() for c in clips]}
+            for _mtime, size_bytes, entry in video_entries
+        ]
+        return {
+            "folder": str(folder),
+            "count": len(clips),
+            "skipped_organized_count": skipped_organized,
+            "clips": [c.model_dump() for c in clips],
+        }
 
     @app.post("/api/batch/analyze")
     def start_batch_analysis(req: AnalyzeRequest) -> dict[str, Any]:
@@ -376,36 +426,43 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
 
         cfg = config_manager.config
         job_id = uuid.uuid4().hex[:10]
+        workers = max(1, min(req.concurrency, len(req.file_paths), 8))
+        cancel_event = threading.Event()
+
         job = BatchJobStatus(
             job_id=job_id,
             status="queued",
             engine_used=req.engine,
+            speed_preset=req.speed_preset,
+            concurrency=workers,
             total=len(req.file_paths),
             completed=0,
+            cache_hits=0,
         )
         with jobs_lock:
             batch_jobs[job_id] = job
+            batch_cancel_events[job_id] = cancel_event
 
-        def _worker() -> None:
-            analyzer = VideoAnalyzer(
-                gemini_api_key=cfg.gemini_api_key,
-                gemini_model=cfg.gemini_model,
-                player_name=cfg.player_name,
-                date_format=cfg.date_format,
-            )
+        def _analyze_one(fpath_str: str) -> tuple[BatchClipProposal | None, bool]:
+            if cancel_event.is_set():
+                return None, False
+
+            fpath = Path(fpath_str)
             with jobs_lock:
-                job.status = "running"
+                job.current_file = fpath.name
 
-            for fpath_str in req.file_paths:
-                fpath = Path(fpath_str)
-                with jobs_lock:
-                    job.current_file = fpath.name
-                try:
-                    duration = probe_video_duration(fpath)
-                    meta = analyzer.analyze(fpath, engine=req.engine)
+            cache_model = cfg.gemini_model if req.engine != "offline" else "offline"
+            if req.use_cache:
+                cached_meta = analysis_cache.get(
+                    video_path=fpath,
+                    engine=req.engine,
+                    speed_preset=req.speed_preset,
+                    model_id=cache_model,
+                )
+                if cached_meta is not None:
                     dest = compute_destination_path(
                         source_path=fpath,
-                        metadata=meta,
+                        metadata=cached_meta,
                         mode=req.mode,
                         output_dir=req.output_dir,
                         group_by_map=req.group_by_map,
@@ -415,37 +472,103 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                     proposal = BatchClipProposal(
                         source_path=str(fpath),
                         original_filename=fpath.name,
-                        duration_sec=duration,
-                        metadata=meta,
+                        duration_sec=None,
+                        metadata=cached_meta,
                         proposed_filename=dest.name,
                         proposed_dest_path=str(dest),
                         selected=True,
                     )
-                except Exception as exc:
-                    fallback_meta = ClipMetadata(
-                        map_name="Unknown",
-                        date=extract_date_from_file(fpath, date_format=cfg.date_format),
-                        source="offline",
-                        notes=f"Analysis error: {exc}",
-                    )
-                    proposal = BatchClipProposal(
-                        source_path=str(fpath),
-                        original_filename=fpath.name,
-                        metadata=fallback_meta,
-                        proposed_filename=fpath.name,
-                        proposed_dest_path=str(fpath),
-                        selected=False,
-                        error=str(exc),
-                    )
-                with jobs_lock:
-                    job.proposals.append(proposal)
-                    job.completed += 1
+                    return proposal, True
 
+            analyzer = VideoAnalyzer(
+                gemini_api_key=cfg.gemini_api_key,
+                gemini_model=cfg.gemini_model,
+                player_name=cfg.player_name,
+                date_format=cfg.date_format,
+            )
+
+            try:
+                duration = probe_video_duration(fpath)
+                meta = analyzer.analyze(
+                    fpath,
+                    engine=req.engine,
+                    speed_preset=req.speed_preset,
+                    cancel_event=cancel_event,
+                )
+                if req.use_cache:
+                    analysis_cache.put(
+                        video_path=fpath,
+                        engine=req.engine,
+                        speed_preset=req.speed_preset,
+                        model_id=cache_model,
+                        metadata=meta,
+                    )
+                dest = compute_destination_path(
+                    source_path=fpath,
+                    metadata=meta,
+                    mode=req.mode,
+                    output_dir=req.output_dir,
+                    group_by_map=req.group_by_map,
+                    template=cfg.filename_template,
+                    date_format=cfg.date_format,
+                )
+                proposal = BatchClipProposal(
+                    source_path=str(fpath),
+                    original_filename=fpath.name,
+                    duration_sec=duration,
+                    metadata=meta,
+                    proposed_filename=dest.name,
+                    proposed_dest_path=str(dest),
+                    selected=True,
+                )
+                return proposal, False
+            except AnalysisCancelledError:
+                return None, False
+            except Exception as exc:
+                fallback_meta = ClipMetadata(
+                    map_name="Unknown",
+                    date=extract_date_from_file(fpath, date_format=cfg.date_format),
+                    source="offline",
+                    notes=f"Analysis error: {exc}",
+                )
+                proposal = BatchClipProposal(
+                    source_path=str(fpath),
+                    original_filename=fpath.name,
+                    metadata=fallback_meta,
+                    proposed_filename=fpath.name,
+                    proposed_dest_path=str(fpath),
+                    selected=False,
+                    error=str(exc),
+                )
+                return proposal, False
+
+        def _coordinator() -> None:
             with jobs_lock:
-                job.current_file = ""
-                job.status = "completed"
+                job.status = "running"
 
-        threading.Thread(target=_worker, daemon=True).start()
+            try:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(_analyze_one, p) for p in req.file_paths]
+                    for fut in as_completed(futures):
+                        if cancel_event.is_set():
+                            for pending in futures:
+                                pending.cancel()
+                        try:
+                            proposal, from_cache = fut.result()
+                        except Exception:
+                            continue
+                        if proposal is not None:
+                            with jobs_lock:
+                                job.proposals.append(proposal)
+                                job.completed += 1
+                                if from_cache:
+                                    job.cache_hits += 1
+            finally:
+                with jobs_lock:
+                    job.current_file = ""
+                    job.status = "cancelled" if cancel_event.is_set() else "completed"
+
+        threading.Thread(target=_coordinator, daemon=True).start()
         return job.model_dump()
 
     @app.get("/api/batch/jobs/{job_id}")
@@ -454,6 +577,18 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
             job = batch_jobs.get(job_id)
             if not job:
                 raise HTTPException(status_code=404, detail="Batch job not found")
+            return job.model_dump()
+
+    @app.post("/api/batch/jobs/{job_id}/cancel")
+    def cancel_batch_job(job_id: str) -> dict[str, Any]:
+        with jobs_lock:
+            job = batch_jobs.get(job_id)
+            cancel_ev = batch_cancel_events.get(job_id)
+            if not job or cancel_ev is None:
+                raise HTTPException(status_code=404, detail="Batch job not found")
+            cancel_ev.set()
+            if job.status in {"queued", "running"}:
+                job.current_file = "Stopping…"
             return job.model_dump()
 
     @app.post("/api/batch/apply")

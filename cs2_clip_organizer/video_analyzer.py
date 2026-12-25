@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,7 @@ from .cs2_constants import (
     normalize_weapon_name,
 )
 from .file_organizer import extract_date_from_file
-from .models import AnalyzerEngine, ClipMetadata
+from .models import AnalyzerEngine, ClipMetadata, SpeedPreset
 
 try:
     import cv2  # type: ignore
@@ -214,6 +216,10 @@ RECOMMENDED_GEMINI_MODELS: list[dict[str, str]] = [
 ]
 
 
+class AnalysisCancelledError(Exception):
+    """Raised when a user cancels an in-progress batch analysis job."""
+
+
 def _is_model_unavailable_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return any(
@@ -228,6 +234,97 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
             "model_not_found",
         )
     )
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "429",
+            "resource_exhausted",
+            "rate limit",
+            "too many requests",
+            "quota exceeded",
+            "503",
+            "overloaded",
+            "unavailable",
+        )
+    ) and not _is_model_unavailable_error(exc)
+
+
+class AnalysisCache:
+    """Thread-safe persistent JSON cache mapping file fingerprints to ClipMetadata."""
+
+    def __init__(self, data_dir: Path, max_entries: int = 2000) -> None:
+        self.cache_path = Path(data_dir) / "analysis_cache.json"
+        self.max_entries = max_entries
+        self._lock = threading.Lock()
+        self._entries: dict[str, dict[str, Any]] = self._load()
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        if not self.cache_path.exists():
+            return {}
+        try:
+            raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def _save(self) -> None:
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep most recent entries if oversized
+        if len(self._entries) > self.max_entries:
+            items = list(self._entries.items())[-self.max_entries :]
+            self._entries = dict(items)
+        self.cache_path.write_text(json.dumps(self._entries, indent=2), encoding="utf-8")
+
+    @staticmethod
+    def make_key(
+        video_path: Path,
+        engine: str,
+        speed_preset: str,
+        model_id: str,
+    ) -> str | None:
+        try:
+            st = video_path.stat()
+            return f"{video_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{engine}|{speed_preset}|{model_id}"
+        except OSError:
+            return None
+
+    def get(
+        self,
+        video_path: Path,
+        engine: str,
+        speed_preset: str,
+        model_id: str,
+    ) -> ClipMetadata | None:
+        key = self.make_key(video_path, engine, speed_preset, model_id)
+        if not key:
+            return None
+        with self._lock:
+            raw = self._entries.get(key)
+        if not raw:
+            return None
+        try:
+            return ClipMetadata.model_validate(raw)
+        except Exception:
+            return None
+
+    def put(
+        self,
+        video_path: Path,
+        engine: str,
+        speed_preset: str,
+        model_id: str,
+        metadata: ClipMetadata,
+    ) -> None:
+        key = self.make_key(video_path, engine, speed_preset, model_id)
+        if not key:
+            return
+        with self._lock:
+            self._entries[key] = metadata.model_dump()
+            self._save()
 
 
 def list_available_gemini_models(api_key: str) -> list[str]:
@@ -255,6 +352,54 @@ def list_available_gemini_models(api_key: str) -> list[str]:
     return sorted(set(found))
 
 
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise AnalysisCancelledError("Batch analysis stopped by user.")
+
+
+def _stitch_hud_strips(strips: list[tuple[float, Any]], target_width: int = 960, max_per_sheet: int = 5) -> list[tuple[str, bytes]]:
+    """
+    Stack multiple top-HUD video strips vertically into compact contact sheets with timestamp labels.
+    Each strip covers the top 36% of the CS2 frame (alive-player clutch HUD + top-right killfeed).
+    """
+    if not HAS_OPENCV or not strips:
+        return []
+
+    sheets: list[tuple[str, bytes]] = []
+    for chunk_start in range(0, len(strips), max_per_sheet):
+        chunk = strips[chunk_start : chunk_start + max_per_sheet]
+        resized_rows = []
+        times_label: list[str] = []
+        for t_sec, strip in chunk:
+            sh, sw = strip.shape[:2]
+            scale = target_width / float(max(sw, 1))
+            row_h = max(48, int(sh * scale))
+            row = cv2.resize(strip, (target_width, row_h), interpolation=cv2.INTER_AREA)
+            # Draw high-contrast timestamp badge in top-left of strip
+            label = f"t={t_sec:.1f}s"
+            times_label.append(label)
+            cv2.rectangle(row, (4, 4), (104, 28), (12, 16, 24), thickness=-1)
+            cv2.putText(
+                row,
+                label,
+                (10, 22),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (53, 155, 222),  # CS2 amber/gold in BGR
+                1,
+                cv2.LINE_AA,
+            )
+            # Thin horizontal divider line at bottom
+            cv2.line(row, (0, row_h - 1), (target_width, row_h - 1), (60, 75, 95), 2)
+            resized_rows.append(row)
+
+        composite = np.vstack(resized_rows)
+        ok, buf = cv2.imencode(".jpg", composite, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        if ok:
+            sheets.append((", ".join(times_label), buf.tobytes()))
+    return sheets
+
+
 class VideoAnalyzer:
     """Analyzes existing CS2 clip files using Gemini Vision AI or offline OpenCV fallback."""
 
@@ -278,8 +423,11 @@ class VideoAnalyzer:
         self,
         video_path: Path,
         engine: AnalyzerEngine = "auto",
+        speed_preset: SpeedPreset = "fast",
+        cancel_event: threading.Event | None = None,
     ) -> ClipMetadata:
         """Analyze a clip using the requested engine (auto -> Gemini if configured, else offline)."""
+        _check_cancelled(cancel_event)
         path = Path(video_path)
         if not path.exists():
             raise FileNotFoundError(f"Clip not found: {path}")
@@ -289,23 +437,30 @@ class VideoAnalyzer:
                 raise ValueError("Gemini API key is not configured.")
             if not HAS_GENAI:
                 raise RuntimeError("google-genai package is not installed.")
-            return self.analyze_with_gemini(path)
+            return self.analyze_with_gemini(path, speed_preset=speed_preset, cancel_event=cancel_event)
 
         if engine == "auto" and self.gemini_available:
             try:
-                return self.analyze_with_gemini(path)
+                return self.analyze_with_gemini(path, speed_preset=speed_preset, cancel_event=cancel_event)
+            except AnalysisCancelledError:
+                raise
             except Exception as exc:
-                fallback = self.analyze_offline(path)
+                fallback = self.analyze_offline(path, cancel_event=cancel_event)
                 fallback.notes = f"Gemini failed ({exc}); fell back to offline analysis. {fallback.notes}"
                 return fallback
 
-        return self.analyze_offline(path)
+        return self.analyze_offline(path, cancel_event=cancel_event)
 
-    def analyze_offline(self, video_path: Path) -> ClipMetadata:
+    def analyze_offline(
+        self,
+        video_path: Path,
+        cancel_event: threading.Event | None = None,
+    ) -> ClipMetadata:
         """
         100% offline analysis using OpenCV red-bordered killfeed detection
         and filename/timestamp metadata extraction.
         """
+        _check_cancelled(cancel_event)
         clip_date = extract_date_from_file(video_path, date_format=self.date_format)
         hint_map, hint_weapon = _hint_from_filename(video_path)
 
@@ -340,13 +495,10 @@ class VideoAnalyzer:
             # Sample at ~2 frames per second
             step = max(1, int(round(fps / 2.0)))
 
-            # Track simultaneous red-bordered killfeed rows over time.
-            # Because CS2 killfeed entries stay visible ~5 seconds and stack vertically:
-            # - Increases in visible red box count directly indicate new kills.
-            # - Re-appearance after count drops to 0 (with >=1.5s gap) also indicates a new kill.
             counts_timeline: list[tuple[float, int]] = []
             frame_idx = 0
             while True:
+                _check_cancelled(cancel_event)
                 if total_frames > 0 and frame_idx >= total_frames:
                     break
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
@@ -397,7 +549,83 @@ class VideoAnalyzer:
             notes=" ".join(notes_parts),
         )
 
-    def _extract_gemini_frames(self, video_path: Path, max_frames: int = 16) -> list[tuple[float, bytes, bytes | None]]:
+    def _extract_fast_hud_payload(
+        self,
+        video_path: Path,
+        cancel_event: threading.Event | None = None,
+    ) -> list[tuple[str, bytes]]:
+        """
+        Fast-mode extractor: produces just 3–4 compact JPEGs per clip:
+        - 2 full-scene frames (25% and 75% into clip) for Map & weapon viewmodel.
+        - 1–2 stitched vertical contact sheets of the top 36% HUD (alive-player clutch counter
+          + top-right red-bordered killfeed) sampled chronologically across the clip.
+        """
+        if not HAS_OPENCV:
+            raise RuntimeError("OpenCV (opencv-python-headless) is required for frame extraction.")
+
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise RuntimeError(f"Failed to open video file: {video_path}")
+
+        parts: list[tuple[str, bytes]] = []
+        hud_strips: list[tuple[float, Any]] = []
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if total_frames <= 0:
+                frames_buf = []
+                while len(frames_buf) < 600:
+                    _check_cancelled(cancel_event)
+                    ok, fr = cap.read()
+                    if not ok:
+                        break
+                    frames_buf.append(fr)
+                total_frames = len(frames_buf)
+                if total_frames == 0:
+                    return []
+                sample_count = min(10, max(3, total_frames))
+                indices = np.linspace(0, total_frames - 1, sample_count, dtype=int)
+                full_pick = {int(indices[len(indices) // 4]), int(indices[(3 * len(indices)) // 4])}
+                for idx in indices:
+                    fr = frames_buf[int(idx)]
+                    t_sec = round(float(idx) / max(fps, 1.0), 1)
+                    if int(idx) in full_pick:
+                        parts.append((f"Full scene frame at {t_sec}s:", _resize_jpeg(fr, max_width=768, quality=76)))
+                    h, w = fr.shape[:2]
+                    hud_strips.append((t_sec, fr[0 : int(h * 0.36), :]))
+            else:
+                duration = total_frames / max(fps, 1.0)
+                # ~1 HUD sample every 2.5 seconds, between 5 and 10 strips
+                sample_count = min(10, max(5, int(round(duration / 2.5))))
+                indices = np.linspace(0, max(0, total_frames - 1), sample_count, dtype=int)
+                full_pick_positions = {len(indices) // 4, (3 * len(indices)) // 4}
+
+                for pos, idx in enumerate(indices):
+                    _check_cancelled(cancel_event)
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+                    ok, fr = cap.read()
+                    if not ok or fr is None:
+                        continue
+                    t_sec = round(float(idx) / max(fps, 1.0), 1)
+                    if pos in full_pick_positions:
+                        parts.append((f"Full scene frame at {t_sec}s:", _resize_jpeg(fr, max_width=768, quality=76)))
+                    h, _ = fr.shape[:2]
+                    hud_strips.append((t_sec, fr[0 : int(h * 0.36), :]))
+        finally:
+            cap.release()
+
+        for times_label, sheet_jpg in _stitch_hud_strips(hud_strips, target_width=960, max_per_sheet=5):
+            parts.append((f"Chronological top-HUD contact strip (top to bottom: {times_label}):", sheet_jpg))
+
+        return parts
+
+    def _extract_gemini_frames(
+        self,
+        video_path: Path,
+        max_frames: int = 14,
+        max_width: int = 960,
+        cancel_event: threading.Event | None = None,
+    ) -> list[tuple[float, bytes, bytes | None]]:
         """
         Extract evenly spaced full frames plus zoomed top-right killfeed crops
         whenever red-bordered kills are spotted.
@@ -415,9 +643,9 @@ class VideoAnalyzer:
             fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             if total_frames <= 0:
-                # Stream read fallback
                 frames_buf = []
                 while len(frames_buf) < 600:
+                    _check_cancelled(cancel_event)
                     ok, fr = cap.read()
                     if not ok:
                         break
@@ -428,7 +656,7 @@ class VideoAnalyzer:
                 indices = np.linspace(0, total_frames - 1, min(max_frames, total_frames), dtype=int)
                 for idx in indices:
                     fr = frames_buf[int(idx)]
-                    full_jpg = _resize_jpeg(fr, max_width=960)
+                    full_jpg = _resize_jpeg(fr, max_width=max_width)
                     extracted.append((round(float(idx) / max(fps, 1.0), 1), full_jpg, None))
                 return extracted
 
@@ -436,12 +664,13 @@ class VideoAnalyzer:
             indices = np.linspace(0, max(0, total_frames - 1), sample_count, dtype=int)
 
             for idx in indices:
+                _check_cancelled(cancel_event)
                 cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
                 ok, fr = cap.read()
                 if not ok or fr is None:
                     continue
                 t_sec = round(float(idx) / max(fps, 1.0), 1)
-                full_jpg = _resize_jpeg(fr, max_width=960, quality=80)
+                full_jpg = _resize_jpeg(fr, max_width=max_width, quality=80)
 
                 crop_jpg: bytes | None = None
                 if _detect_red_killfeed_boxes(fr):
@@ -455,12 +684,31 @@ class VideoAnalyzer:
 
         return extracted
 
-    def analyze_with_gemini(self, video_path: Path) -> ClipMetadata:
+    def _build_generate_config(self, thinking_level: str | None) -> Any:
+        kwargs: dict[str, Any] = {"response_mime_type": "application/json"}
+        if thinking_level and hasattr(genai_types, "ThinkingConfig"):
+            try:
+                kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level=thinking_level)
+            except Exception:
+                pass
+        return genai_types.GenerateContentConfig(**kwargs)
+
+    def analyze_with_gemini(
+        self,
+        video_path: Path,
+        speed_preset: SpeedPreset = "fast",
+        cancel_event: threading.Event | None = None,
+    ) -> ClipMetadata:
         """Analyze clip keyframes with Gemini Vision for Map, Kills, Weapon, and Clutch."""
+        _check_cancelled(cancel_event)
         clip_date = extract_date_from_file(video_path, date_format=self.date_format)
-        frames = self._extract_gemini_frames(video_path)
-        if not frames:
-            raise RuntimeError("No readable video frames extracted.")
+
+        thinking_map: dict[SpeedPreset, str] = {
+            "fast": "minimal",
+            "balanced": "low",
+            "thorough": "medium",
+        }
+        thinking_level = thinking_map.get(speed_preset, "minimal")
 
         player_hint = (
             f"The POV player's in-game name is '{self.player_name}'. "
@@ -471,13 +719,13 @@ class VideoAnalyzer:
 
         prompt = (
             "You are an expert Counter-Strike 2 (CS2) video analyst.\n"
-            "Analyze these chronological frames extracted from a single CS2 gameplay clip.\n"
+            "Analyze these chronological frames/HUD strips extracted from a single CS2 gameplay clip.\n"
             f"{player_hint}"
             "Determine:\n"
             f"1. map_name: Which CS2 map is being played (choose from: {known_maps}, or 'Unknown' if impossible to tell). Use visual environment, callout text, and the top-left radar.\n"
             "2. kills: Exact count of UNIQUE kills scored by the POV player during this clip (integer 0-5, or higher in DM). "
             "In CS2, the POV player's own kills in the top-right killfeed ALWAYS have a red outline border around the killfeed entry. "
-            "Do NOT double-count the same killfeed row appearing across multiple consecutive frames.\n"
+            "Do NOT double-count the same killfeed row appearing across multiple consecutive timestamps.\n"
             "3. headshots: How many of those POV kills show the headshot icon in the killfeed (integer).\n"
             "4. weapon: Primary weapon used for the POV player's kills (short clean name like AK47, M4A1S, M4A4, AWP, Deagle, USPS, Glock, Scout, MP9, MAC10, Galil, FAMAS, Knife). Empty string if 0 kills.\n"
             "5. weapons: List of all distinct weapons the POV player got kills with.\n"
@@ -488,13 +736,32 @@ class VideoAnalyzer:
         )
 
         contents: list[Any] = [prompt]
-        for t_sec, full_jpg, crop_jpg in frames:
-            contents.append(f"Frame at {t_sec}s:")
-            contents.append(genai_types.Part.from_bytes(data=full_jpg, mime_type="image/jpeg"))
-            if crop_jpg:
-                contents.append(f"Zoomed killfeed at {t_sec}s:")
-                contents.append(genai_types.Part.from_bytes(data=crop_jpg, mime_type="image/jpeg"))
+        if speed_preset == "fast":
+            fast_parts = self._extract_fast_hud_payload(video_path, cancel_event=cancel_event)
+            if not fast_parts:
+                raise RuntimeError("No readable video frames extracted.")
+            for caption, jpg_bytes in fast_parts:
+                contents.append(caption)
+                contents.append(genai_types.Part.from_bytes(data=jpg_bytes, mime_type="image/jpeg"))
+        else:
+            max_f = 8 if speed_preset == "balanced" else 14
+            max_w = 860 if speed_preset == "balanced" else 960
+            frames = self._extract_gemini_frames(
+                video_path,
+                max_frames=max_f,
+                max_width=max_w,
+                cancel_event=cancel_event,
+            )
+            if not frames:
+                raise RuntimeError("No readable video frames extracted.")
+            for t_sec, full_jpg, crop_jpg in frames:
+                contents.append(f"Frame at {t_sec}s:")
+                contents.append(genai_types.Part.from_bytes(data=full_jpg, mime_type="image/jpeg"))
+                if crop_jpg:
+                    contents.append(f"Zoomed killfeed at {t_sec}s:")
+                    contents.append(genai_types.Part.from_bytes(data=crop_jpg, mime_type="image/jpeg"))
 
+        _check_cancelled(cancel_event)
         client = genai.Client(api_key=self.gemini_api_key)
         candidate_models: list[str] = [self.gemini_model]
         for fallback_model in FALLBACK_GEMINI_MODELS:
@@ -504,22 +771,40 @@ class VideoAnalyzer:
         last_error: Exception | None = None
         response = None
         used_model = self.gemini_model
+
         for model_id in candidate_models:
-            try:
-                response = client.models.generate_content(
-                    model=model_id,
-                    contents=contents,
-                    config=genai_types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                    ),
-                )
-                used_model = model_id
+            _check_cancelled(cancel_event)
+            use_thinking = thinking_level
+            for attempt in range(3):
+                _check_cancelled(cancel_event)
+                try:
+                    response = client.models.generate_content(
+                        model=model_id,
+                        contents=contents,
+                        config=self._build_generate_config(use_thinking),
+                    )
+                    used_model = model_id
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    err_low = str(exc).lower()
+                    # If a model rejects thinking_level / thinking_config, retry immediately without it
+                    if use_thinking and ("thinking" in err_low and ("invalid" in err_low or "unsupported" in err_low or "400" in err_low)):
+                        use_thinking = None
+                        continue
+                    if _is_model_unavailable_error(exc):
+                        break  # try next fallback model
+                    if _is_rate_limit_error(exc) and attempt < 2:
+                        delay = 2.0 * (2**attempt)
+                        if cancel_event is not None:
+                            if cancel_event.wait(delay):
+                                raise AnalysisCancelledError("Batch analysis stopped by user.") from exc
+                        else:
+                            time.sleep(delay)
+                        continue
+                    raise
+            if response is not None:
                 break
-            except Exception as exc:
-                last_error = exc
-                if _is_model_unavailable_error(exc):
-                    continue
-                raise
 
         if response is None:
             raise last_error or RuntimeError("No supported Gemini model succeeded.")

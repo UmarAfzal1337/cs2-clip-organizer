@@ -127,16 +127,37 @@ def test_gemini_analyzer_falls_back_on_retired_model_error(tmp_path: Path, monke
     monkeypatch.setattr("cs2_clip_organizer.video_analyzer.genai_types", FakeTypes)
     monkeypatch.setattr(
         VideoAnalyzer,
-        "_extract_gemini_frames",
-        lambda self, p, max_frames=16: [(1.0, b"jpg", None)],
+        "_extract_fast_hud_payload",
+        lambda self, p, cancel_event=None: [("Full scene frame:", b"jpg")],
     )
 
     analyzer = VideoAnalyzer(gemini_api_key="test-key", gemini_model="gemini-2.5-flash")
-    meta = analyzer.analyze_with_gemini(clip)
+    meta = analyzer.analyze_with_gemini(clip, speed_preset="fast")
 
     assert called_models == ["gemini-2.5-flash", "gemini-helium"]
     assert meta.map_name == "Mirage"
     assert meta.kills == 4
     assert meta.clutch == "1v2Clutch"
     assert "[gemini-helium]" in meta.notes
+
+
+@pytest.mark.skipif(not HAS_OPENCV, reason="OpenCV not installed")
+def test_fast_hud_contact_sheet_extractor_produces_compact_images(tmp_path: Path):
+    import cv2
+    import numpy as np
+
+    video_path = tmp_path / "fast_test.mp4"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (1280, 720))
+    for i in range(60):
+        frame = np.full((720, 1280, 3), 30 + (i % 50), dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+
+    analyzer = VideoAnalyzer(gemini_api_key="dummy")
+    parts = analyzer._extract_fast_hud_payload(video_path)
+    # 2 full scene frames + 1 or 2 stitched HUD contact sheets = 3..4 compact images total
+    assert 3 <= len(parts) <= 4
+    assert any("Full scene frame" in caption for caption, _ in parts)
+    assert any("top-HUD contact strip" in caption for caption, _ in parts)
+
 

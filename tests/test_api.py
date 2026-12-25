@@ -116,3 +116,126 @@ def test_end_to_end_gsi_and_batch_workflow(tmp_path: Path):
     assert undo_resp.json()["undone"] is True
     assert not dest_path.exists()
     assert sample_clip.exists()
+
+
+def test_scan_skips_already_organized_and_cache_speeds_up_reanalysis(tmp_path: Path):
+    data_dir = tmp_path / "app_data"
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+
+    raw_clip = clips_dir / "Counter-Strike 2 2026.12.25 - 12.00.00.01.DVR.mp4"
+    already_named = clips_dir / "2026-12-25_Mirage_4K_AK47_1v2Clutch.mp4"
+    raw_clip.write_bytes(b"raw_clip")
+    already_named.write_bytes(b"already_named_clip")
+
+    app = create_app(data_dir=data_dir, start_watcher=False)
+    client = TestClient(app)
+
+    # Default skip_organized=True skips the already-organized clip
+    scan_filtered = client.post(
+        "/api/batch/scan",
+        json={"folder_path": str(clips_dir), "skip_organized": True},
+    ).json()
+    assert scan_filtered["count"] == 1
+    assert scan_filtered["skipped_organized_count"] == 1
+    assert scan_filtered["clips"][0]["filename"] == raw_clip.name
+
+    # skip_organized=False includes both
+    scan_all = client.post(
+        "/api/batch/scan",
+        json={"folder_path": str(clips_dir), "skip_organized": False},
+    ).json()
+    assert scan_all["count"] == 2
+
+    # Run analysis once (populates cache)
+    job1_id = client.post(
+        "/api/batch/analyze",
+        json={"file_paths": [str(raw_clip)], "engine": "offline", "use_cache": True},
+    ).json()["job_id"]
+    for _ in range(30):
+        j1 = client.get(f"/api/batch/jobs/{job1_id}").json()
+        if j1["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j1["status"] == "completed"
+    assert j1["cache_hits"] == 0
+
+    # Run analysis a second time -> instant cache hit
+    job2_id = client.post(
+        "/api/batch/analyze",
+        json={"file_paths": [str(raw_clip)], "engine": "offline", "use_cache": True},
+    ).json()["job_id"]
+    for _ in range(30):
+        j2 = client.get(f"/api/batch/jobs/{job2_id}").json()
+        if j2["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j2["status"] == "completed"
+    assert j2["cache_hits"] == 1
+
+
+def test_batch_analysis_stop_button_cancels_cleanly_and_keeps_progress(tmp_path: Path, monkeypatch):
+    import threading
+    from cs2_clip_organizer.models import ClipMetadata
+    from cs2_clip_organizer.video_analyzer import AnalysisCancelledError, VideoAnalyzer
+
+    data_dir = tmp_path / "app_data"
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+
+    clips = []
+    for i in range(6):
+        p = clips_dir / f"clip_{i}.mp4"
+        p.write_bytes(f"clip_{i}".encode())
+        clips.append(str(p))
+
+    first_done = threading.Event()
+
+    def slow_analyze(self, video_path, engine="auto", speed_preset="fast", cancel_event=None):
+        if Path(video_path).name == "clip_0.mp4":
+            first_done.set()
+            return ClipMetadata(map_name="Mirage", kills=3, weapon="AK47", date="2026-12-25", source="offline")
+        # Wait up to 3s for cancel event
+        if cancel_event is not None and cancel_event.wait(3.0):
+            raise AnalysisCancelledError("Cancelled by user")
+        return ClipMetadata(map_name="Dust2", kills=1, weapon="AWP", date="2026-12-25", source="offline")
+
+    monkeypatch.setattr(VideoAnalyzer, "analyze", slow_analyze)
+
+    app = create_app(data_dir=data_dir, start_watcher=False)
+    client = TestClient(app)
+
+    job_id = client.post(
+        "/api/batch/analyze",
+        json={
+            "file_paths": clips,
+            "engine": "offline",
+            "concurrency": 1,
+            "use_cache": False,
+        },
+    ).json()["job_id"]
+
+    assert first_done.wait(3.0)
+    # Wait briefly for clip_0 to register as completed, then hit Stop!
+    for _ in range(30):
+        cur = client.get(f"/api/batch/jobs/{job_id}").json()
+        if cur["completed"] >= 1:
+            break
+        time.sleep(0.05)
+
+    cancel_resp = client.post(f"/api/batch/jobs/{job_id}/cancel")
+    assert cancel_resp.status_code == 200
+
+    final_job = None
+    for _ in range(40):
+        poll = client.get(f"/api/batch/jobs/{job_id}").json()
+        if poll["status"] in {"cancelled", "completed"}:
+            final_job = poll
+            break
+        time.sleep(0.05)
+
+    assert final_job is not None
+    assert final_job["status"] == "cancelled"
+    assert 1 <= final_job["completed"] < len(clips)
+    assert len(final_job["proposals"]) == final_job["completed"]
+

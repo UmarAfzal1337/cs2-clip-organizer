@@ -605,6 +605,7 @@
         body: JSON.stringify({
           folder_path: folderPath,
           recursive: $("batch-recursive").checked,
+          skip_organized: $("batch-skip-organized").checked,
         }),
       });
       state.scannedClips = res.clips || [];
@@ -630,19 +631,37 @@
       $("btn-analyze-clips").disabled = state.scannedClips.length === 0;
       $("batch-table-title").textContent = `Scanned Clips (${state.scannedClips.length})`;
       renderBatchTable();
-      showToast(`Found ${state.scannedClips.length} video clip(s). Click "2. Analyze Clips".`, "success");
+      const skippedMsg = res.skipped_organized_count
+        ? ` (skipped ${res.skipped_organized_count} already organized)`
+        : "";
+      showToast(`Found ${state.scannedClips.length} video clip(s)${skippedMsg}. Click "2. Analyze Clips".`, "success");
     } catch (err) {
       showToast(err.message, "error");
     }
   });
 
+  function setAnalysisRunningUI(running) {
+    $("btn-analyze-clips").disabled = running || state.scannedClips.length === 0;
+    $("btn-scan-folder").disabled = running;
+    const stopBtn = $("btn-stop-analysis");
+    if (running) {
+      stopBtn.classList.remove("hidden");
+      stopBtn.disabled = false;
+      stopBtn.textContent = "Stop Analysis";
+    } else {
+      stopBtn.classList.add("hidden");
+      stopBtn.disabled = false;
+      stopBtn.textContent = "Stop Analysis";
+    }
+  }
+
   $("btn-analyze-clips").addEventListener("click", async () => {
     if (!state.scannedClips.length) return;
     try {
-      $("btn-analyze-clips").disabled = true;
+      setAnalysisRunningUI(true);
       $("batch-progress-wrap").classList.remove("hidden");
-      $("batch-progress-bar").style.width = "5%";
-      $("batch-progress-label").textContent = "Starting analysis…";
+      $("batch-progress-bar").style.width = "3%";
+      $("batch-progress-label").textContent = "Starting parallel analysis…";
       $("batch-progress-pct").textContent = "0%";
 
       const job = await api("/api/batch/analyze", {
@@ -650,6 +669,9 @@
         body: JSON.stringify({
           file_paths: state.scannedClips.map((c) => c.path),
           engine: $("batch-engine").value,
+          speed_preset: $("batch-speed").value,
+          concurrency: Number($("batch-concurrency").value) || 4,
+          use_cache: $("batch-use-cache").checked,
           mode: $("batch-mode").value,
           output_dir: $("batch-output-dir").value.trim(),
           group_by_map: $("batch-group-map").checked,
@@ -658,8 +680,23 @@
       state.activeJobId = job.job_id;
       pollBatchJob(job.job_id);
     } catch (err) {
-      $("btn-analyze-clips").disabled = false;
+      setAnalysisRunningUI(false);
       showToast(err.message, "error");
+    }
+  });
+
+  $("btn-stop-analysis").addEventListener("click", async () => {
+    if (!state.activeJobId) return;
+    const stopBtn = $("btn-stop-analysis");
+    stopBtn.disabled = true;
+    stopBtn.textContent = "Stopping…";
+    try {
+      await api(`/api/batch/jobs/${state.activeJobId}/cancel`, { method: "POST" });
+      showToast("Stopping analysis… already analyzed clips will be kept below.", "success");
+    } catch (err) {
+      stopBtn.disabled = false;
+      stopBtn.textContent = "Stop Analysis";
+      showToast(`Failed to stop job: ${err.message}`, "error");
     }
   });
 
@@ -669,25 +706,40 @@
       const pct = job.total ? Math.round((job.completed / job.total) * 100) : 100;
       $("batch-progress-bar").style.width = `${pct}%`;
       $("batch-progress-pct").textContent = `${pct}%`;
-      $("batch-progress-label").textContent =
-        job.status === "completed"
-          ? `Analyzed ${job.completed}/${job.total} clips — review and click Apply Selected`
-          : `Analyzing (${job.completed}/${job.total}): ${job.current_file || ""}`;
+
+      const cacheNote = job.cache_hits ? ` • ${job.cache_hits} cached` : "";
+      const workerNote = job.concurrency > 1 ? ` • ${job.concurrency} workers` : "";
+
+      if (job.status === "completed") {
+        $("batch-progress-label").textContent = `Analyzed ${job.completed}/${job.total} clips${cacheNote} — review and click Apply Selected`;
+      } else if (job.status === "cancelled") {
+        $("batch-progress-label").textContent = `Stopped at ${job.completed}/${job.total} clips${cacheNote} — completed clips kept below`;
+      } else {
+        $("batch-progress-label").textContent = `Analyzing (${job.completed}/${job.total}${workerNote}${cacheNote}): ${job.current_file || ""}`;
+      }
 
       if (job.proposals && job.proposals.length) {
         state.proposals = job.proposals;
         renderBatchTable();
       }
 
-      if (job.status === "completed" || job.status === "failed") {
-        $("btn-analyze-clips").disabled = false;
+      if (job.status === "completed" || job.status === "cancelled" || job.status === "failed") {
+        state.activeJobId = null;
+        setAnalysisRunningUI(false);
         $("batch-table-title").textContent = `Dry-Run Preview (${state.proposals.length} clips)`;
-        showToast("Analysis complete! Review any fields and click Apply Selected.", "success");
+        if (job.status === "cancelled") {
+          showToast(`Analysis stopped. Kept ${job.completed} analyzed clip(s) in the preview table.`, "success");
+        } else if (job.status === "failed") {
+          showToast(`Analysis failed: ${job.error || "Unknown error"}`, "error");
+        } else {
+          showToast(`Analysis complete (${job.completed} clips${cacheNote})! Review and click Apply Selected.`, "success");
+        }
       } else {
-        setTimeout(() => pollBatchJob(jobId), 800);
+        setTimeout(() => pollBatchJob(jobId), 600);
       }
     } catch (err) {
-      $("btn-analyze-clips").disabled = false;
+      state.activeJobId = null;
+      setAnalysisRunningUI(false);
       showToast(`Polling error: ${err.message}`, "error");
     }
   }
