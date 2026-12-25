@@ -39,7 +39,14 @@ from .models import (
     ScannedClip,
 )
 from .system_utils import detect_recorder_folders, open_folder_dialog
-from .video_analyzer import HAS_GENAI, HAS_OPENCV, VideoAnalyzer, probe_video_duration
+from .video_analyzer import (
+    HAS_GENAI,
+    HAS_OPENCV,
+    RECOMMENDED_GEMINI_MODELS,
+    VideoAnalyzer,
+    list_available_gemini_models,
+    probe_video_duration,
+)
 from .watcher import ClipWatcherService
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -313,6 +320,24 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
             return {"path": selected or "", "cancelled": selected is None}
         except RuntimeError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+    @app.post("/api/gemini/models")
+    async def api_list_gemini_models(request: Request) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:
+            pass
+        api_key = str(body.get("api_key") or config_manager.config.gemini_api_key or "").strip()
+        if not api_key:
+            return {"recommended": RECOMMENDED_GEMINI_MODELS, "available": []}
+        try:
+            available = list_available_gemini_models(api_key)
+            return {"recommended": RECOMMENDED_GEMINI_MODELS, "available": available}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Failed fetching models: {exc}") from exc
 
     # --- Batch Backlog Organizer ---
 

@@ -77,3 +77,66 @@ def test_offline_analyzer_detects_synthetic_cs2_red_killfeed_boxes(tmp_path: Pat
     assert meta.source == "offline"
     assert meta.kills == 3
     assert meta.date == "2026-12-25"
+
+
+def test_config_auto_migrates_retired_gemini_model(tmp_path: Path):
+    import json
+    from cs2_clip_organizer.config import ConfigManager
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"gemini_model": "gemini-2.5-flash"}), encoding="utf-8")
+
+    mgr = ConfigManager(data_dir=tmp_path)
+    assert mgr.config.gemini_model == "gemini-helium"
+    # Saved back to disk so future loads stay migrated
+    persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert persisted["gemini_model"] == "gemini-helium"
+
+
+def test_gemini_analyzer_falls_back_on_retired_model_error(tmp_path: Path, monkeypatch):
+    clip = tmp_path / "clip_2026-12-25.mp4"
+    clip.write_bytes(b"fake")
+
+    called_models: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            called_models.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("404 NOT_FOUND: models/gemini-2.5-flash is no longer available")
+
+            class Resp:
+                text = '{"map_name": "Mirage", "kills": 4, "headshots": 2, "weapon": "AK47", "weapons": ["AK47"], "clutch": "1v2Clutch", "confidence": 0.95, "notes": "4K Mirage"}'
+
+            return Resp()
+
+    class FakeClient:
+        def __init__(self, api_key):
+            self.models = FakeModels()
+
+    class FakePart:
+        @staticmethod
+        def from_bytes(data, mime_type):
+            return {"data": data, "mime_type": mime_type}
+
+    class FakeTypes:
+        Part = FakePart
+        GenerateContentConfig = lambda **kw: kw
+
+    monkeypatch.setattr("cs2_clip_organizer.video_analyzer.genai", type("M", (), {"Client": FakeClient}))
+    monkeypatch.setattr("cs2_clip_organizer.video_analyzer.genai_types", FakeTypes)
+    monkeypatch.setattr(
+        VideoAnalyzer,
+        "_extract_gemini_frames",
+        lambda self, p, max_frames=16: [(1.0, b"jpg", None)],
+    )
+
+    analyzer = VideoAnalyzer(gemini_api_key="test-key", gemini_model="gemini-2.5-flash")
+    meta = analyzer.analyze_with_gemini(clip)
+
+    assert called_models == ["gemini-2.5-flash", "gemini-helium"]
+    assert meta.map_name == "Mirage"
+    assert meta.kills == 4
+    assert meta.clutch == "1v2Clutch"
+    assert "[gemini-helium]" in meta.notes
+

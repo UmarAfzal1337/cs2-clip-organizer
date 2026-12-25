@@ -275,10 +275,54 @@
     $("cfg-auto-live").checked = Boolean(cfg.auto_process_live_clips);
     $("cfg-fallback-ai").checked = Boolean(cfg.fallback_to_video_analyzer_on_live_miss);
     $("cfg-gemini-key").value = cfg.gemini_api_key || "";
-    $("cfg-gemini-model").value = cfg.gemini_model || "gemini-2.5-flash";
+    const modelSel = $("cfg-gemini-model");
+    const chosenModel = cfg.gemini_model || "gemini-helium";
+    if (!Array.from(modelSel.options).some((o) => o.value === chosenModel)) {
+      const opt = document.createElement("option");
+      opt.value = chosenModel;
+      opt.textContent = chosenModel;
+      modelSel.appendChild(opt);
+    }
+    modelSel.value = chosenModel;
     updateTemplatePreview();
     renderFolderEditors(cfg.watch_folders || []);
   }
+
+  $("btn-fetch-models").addEventListener("click", async () => {
+    const key = $("cfg-gemini-key").value.trim();
+    if (!key) {
+      showToast("Enter your Gemini API key first, then click Fetch Models.", "error");
+      return;
+    }
+    try {
+      const res = await api("/api/gemini/models", {
+        method: "POST",
+        body: JSON.stringify({ api_key: key }),
+      });
+      const sel = $("cfg-gemini-model");
+      const current = sel.value;
+      const available = res.available || [];
+      if (!available.length) {
+        showToast("No compatible Gemini models returned for this API key.", "error");
+        return;
+      }
+      const recLabels = Object.fromEntries((res.recommended || []).map((r) => [r.id, r.label]));
+      // Keep recommended models that exist in available at the top, followed by any others
+      const ordered = [
+        ...(res.recommended || []).map((r) => r.id).filter((id) => available.includes(id)),
+        ...available.filter((id) => !recLabels[id]),
+      ];
+      sel.innerHTML = ordered
+        .map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(recLabels[id] || id)}</option>`)
+        .join("");
+      if (ordered.includes(current)) {
+        sel.value = current;
+      }
+      showToast(`Loaded ${ordered.length} live Gemini model(s) from your API key.`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
 
   function updateTemplatePreview() {
     const tpl = $("cfg-template").value;

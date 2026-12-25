@@ -39,7 +39,7 @@ class AppConfig(BaseModel):
     default_clip_lookback_seconds: int = 45
     analyzer_engine: AnalyzerEngine = "auto"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-helium"
     watch_folders: list[WatchFolderConfig] = Field(default_factory=list)
 
 

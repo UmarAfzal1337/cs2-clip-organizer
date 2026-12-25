@@ -195,18 +195,78 @@ def _resize_jpeg(frame: Any, max_width: int = 1024, quality: int = 82) -> bytes:
     return buf.tobytes()
 
 
+DEFAULT_GEMINI_MODEL = "gemini-helium"
+
+FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-helium",
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+)
+
+RECOMMENDED_GEMINI_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-helium", "label": "Gemini Helium (Fast & Smart, Free/Paid — Recommended)"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (Fastest & Lowest Cost, Free/Paid)"},
+    {"id": "gemini-4-hydrogen", "label": "Gemini Hydrogen (Fast Multimodal, Free/Paid)"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (High Accuracy Flash)"},
+    {"id": "gemini-4-neon", "label": "Gemini Neon (Frontier Reasoning — Paid Tier)"},
+    {"id": "gemini-4-carbon", "label": "Gemini Carbon (Strongest Reasoning — Paid Tier)"},
+]
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "not found",
+            "no longer available",
+            "not available",
+            "deprecated",
+            "is not supported",
+            "404",
+            "model_not_found",
+        )
+    )
+
+
+def list_available_gemini_models(api_key: str) -> list[str]:
+    """Query the Gemini API for models supporting generateContent available to this API key."""
+    if not api_key.strip():
+        raise ValueError("Gemini API key is required to fetch available models.")
+    if not HAS_GENAI:
+        raise RuntimeError("google-genai package is not installed.")
+
+    client = genai.Client(api_key=api_key.strip())
+    found: list[str] = []
+    for m in client.models.list():
+        name = str(getattr(m, "name", "") or "")
+        if name.startswith("models/"):
+            name = name[len("models/") :]
+        if not name or not name.startswith("gemini-"):
+            continue
+        # Skip specialized audio-only, embedding, TTS, live-only, or image-only endpoints
+        if any(skip in name for skip in ("embedding", "tts", "live", "transcribe", "imagen", "image", "robotics", "decision")):
+            continue
+        actions = getattr(m, "supported_actions", None) or []
+        if actions and "generateContent" not in actions:
+            continue
+        found.append(name)
+    return sorted(set(found))
+
+
 class VideoAnalyzer:
     """Analyzes existing CS2 clip files using Gemini Vision AI or offline OpenCV fallback."""
 
     def __init__(
         self,
         gemini_api_key: str = "",
-        gemini_model: str = "gemini-2.5-flash",
+        gemini_model: str = DEFAULT_GEMINI_MODEL,
         player_name: str = "",
         date_format: str = "%Y-%m-%d",
     ) -> None:
         self.gemini_api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
-        self.gemini_model = gemini_model
+        self.gemini_model = gemini_model or DEFAULT_GEMINI_MODEL
         self.player_name = player_name
         self.date_format = date_format
 
@@ -436,17 +496,39 @@ class VideoAnalyzer:
                 contents.append(genai_types.Part.from_bytes(data=crop_jpg, mime_type="image/jpeg"))
 
         client = genai.Client(api_key=self.gemini_api_key)
-        response = client.models.generate_content(
-            model=self.gemini_model,
-            contents=contents,
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
+        candidate_models: list[str] = [self.gemini_model]
+        for fallback_model in FALLBACK_GEMINI_MODELS:
+            if fallback_model not in candidate_models:
+                candidate_models.append(fallback_model)
+
+        last_error: Exception | None = None
+        response = None
+        used_model = self.gemini_model
+        for model_id in candidate_models:
+            try:
+                response = client.models.generate_content(
+                    model=model_id,
+                    contents=contents,
+                    config=genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                    ),
+                )
+                used_model = model_id
+                break
+            except Exception as exc:
+                last_error = exc
+                if _is_model_unavailable_error(exc):
+                    continue
+                raise
+
+        if response is None:
+            raise last_error or RuntimeError("No supported Gemini model succeeded.")
 
         raw_text = (response.text or "").strip()
-        return parse_gemini_clip_response(raw_text, clip_date=clip_date)
+        result = parse_gemini_clip_response(raw_text, clip_date=clip_date)
+        if used_model != self.gemini_model:
+            result.notes = f"[{used_model}] {result.notes}"
+        return result
 
 
 def parse_gemini_clip_response(raw_text: str, clip_date: str) -> ClipMetadata:
