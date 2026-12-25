@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CS2 Clip Organizer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23de9b35'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='26' fill='%230b0f16'%3ECS2%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">CS2</div>
+        <div>
+          <h1>CS2 Clip Organizer</h1>
+          <p class="subtitle">Live Game State Integration &amp; Backlog Video Renamer</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="gsi-pill" class="status-pill standby">
+          <span class="dot"></span>
+          <span id="gsi-pill-text">Waiting for CS2 GSI</span>
+        </div>
+        <button id="btn-simulate-gsi" class="btn btn-secondary" title="Inject a simulated Mirage 4K AK47 1v2 Clutch into live GSI">
+          Simulate 4K Clutch
+        </button>
+        <button id="btn-install-cfg-top" class="btn btn-primary" title="Install gamestate_integration_cliporganizer.cfg into CS2">
+          Install CS2 GSI Config
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="live">Live GSI Monitor</button>
+      <button class="tab" data-tab="batch">Batch Backlog Organizer</button>
+      <button class="tab" data-tab="history">History &amp; Undo</button>
+      <button class="tab" data-tab="settings">Settings &amp; Folders</button>
+    </nav>
+
+    <!-- Toast Banner -->
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- Main Content -->
+    <main class="content">
+      <!-- TAB 1: LIVE GSI MONITOR -->
+      <section id="tab-live" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Current Map</span>
+            <span id="live-map" class="kpi-value accent">—</span>
+            <span id="live-phase" class="kpi-sub">No active match</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Match Score</span>
+            <span id="live-score" class="kpi-value">0 — 0</span>
+            <span id="live-round" class="kpi-sub">Round 0</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Active Weapon</span>
+            <span id="live-weapon" class="kpi-value">—</span>
+            <span id="live-player" class="kpi-sub">Player: —</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Kills in Rolling Buffer</span>
+            <span id="live-kills-count" class="kpi-value emerald">0</span>
+            <span class="kpi-sub">Last 15 minutes tracked</span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <!-- Watched Folders -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Watched Clip Folders</h2>
+              <span id="watcher-badge" class="badge">Checking…</span>
+            </div>
+            <p class="card-desc">
+              New clips saved by <strong>NVIDIA Instant Replay</strong> are renamed in place;
+              <strong>Medal TV</strong> clips are safely copied to your organized folder so Medal's library never breaks.
+            </p>
+            <div id="watched-folders-list" class="folder-status-list"></div>
+
+            <div class="sub-header">Live Activity Log</div>
+            <div id="watcher-events" class="activity-log">
+              <div class="empty-muted">Waiting for new clips…</div>
+            </div>
+          </div>
+
+          <!-- Recent Kills Buffer -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Live Kill Timeline</h2>
+              <span class="badge muted">Matches clip duration automatically</span>
+            </div>
+            <p class="card-desc">
+              When you hit your replay hotkey, the app checks your clip's length and matches kills,
+              map, weapon, and clutch state from this timeline.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Map</th>
+                    <th>Round</th>
+                    <th>Weapon</th>
+                    <th>Flags</th>
+                  </tr>
+                </thead>
+                <tbody id="live-kills-tbody">
+                  <tr><td colspan="5" class="empty-muted">No kills captured yet. Launch CS2 or click "Simulate 4K Clutch".</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: BATCH BACKLOG ORGANIZER -->
+      <section id="tab-batch" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Scan &amp; Analyze Existing Clips</h2>
+            <div id="engine-capability-badges" class="inline-badges"></div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="batch-preset-select">Quick-Load Folder Preset</label>
+              <select id="batch-preset-select"></select>
+            </div>
+            <div class="field span-4">
+              <label for="batch-folder-path">Clips Folder Path</label>
+              <div class="input-with-btn">
+                <input id="batch-folder-path" type="text" placeholder="C:\Users\You\Videos\Counter-Strike 2" />
+                <button id="btn-browse-batch-src" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+              </div>
+            </div>
+
+            <div class="field span-2">
+              <label for="batch-engine">Analysis Engine</label>
+              <select id="batch-engine">
+                <option value="auto">Auto (Gemini AI + Offline Fallback)</option>
+                <option value="gemini">Gemini Vision AI only</option>
+                <option value="offline">Offline OpenCV (No API Key)</option>
+              </select>
+            </div>
+
+            <div class="field span-2">
+              <label for="batch-mode">Organization Mode</label>
+              <select id="batch-mode">
+                <option value="rename">Rename in place (NVIDIA)</option>
+                <option value="copy">Copy to organized folder (Medal Safe)</option>
+                <option value="move">Move to organized folder</option>
+              </select>
+            </div>
+
+            <div class="field span-2">
+              <label for="batch-output-dir">Output Folder (for Copy / Move)</label>
+              <div class="input-with-btn">
+                <input id="batch-output-dir" type="text" placeholder="C:\Users\You\Videos\CS2_Organized" />
+                <button id="btn-browse-batch-out" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar-row">
+            <label class="checkbox-inline">
+              <input id="batch-recursive" type="checkbox" />
+              Include subfolders
+            </label>
+            <label class="checkbox-inline">
+              <input id="batch-group-map" type="checkbox" />
+              Sort into Map subfolders (e.g. <code>Mirage/</code>)
+            </label>
+            <div class="spacer"></div>
+            <button id="btn-scan-folder" class="btn btn-secondary">1. Scan Folder</button>
+            <button id="btn-analyze-clips" class="btn btn-primary" disabled>2. Analyze Clips</button>
+          </div>
+
+          <!-- Progress Bar -->
+          <div id="batch-progress-wrap" class="progress-wrap hidden">
+            <div class="progress-header">
+              <span id="batch-progress-label">Analyzing…</span>
+              <span id="batch-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="batch-progress-bar" class="progress-bar" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scanned / Dry-Run Preview Table -->
+        <div class="card">
+          <div class="card-header">
+            <h2 id="batch-table-title">Dry-Run Preview</h2>
+            <div class="toolbar-inline">
+              <button id="btn-select-all" class="btn btn-ghost btn-sm" disabled>Select All</button>
+              <button id="btn-deselect-all" class="btn btn-ghost btn-sm" disabled>Deselect All</button>
+              <button id="btn-apply-batch" class="btn btn-success" disabled>3. Apply Selected (0)</button>
+            </div>
+          </div>
+          <p class="card-desc">
+            Review or tweak any detected Map, Kill Count, Weapon, Clutch, or Date before clicking <strong>Apply Selected</strong>.
+            Every change is reversible from the History tab.
+          </p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:36px">Use</th>
+                  <th>Original Clip</th>
+                  <th>Map</th>
+                  <th style="width:76px">Kills</th>
+                  <th>Weapon</th>
+                  <th>Clutch</th>
+                  <th style="width:120px">Date</th>
+                  <th>Source</th>
+                  <th>Proposed Filename</th>
+                </tr>
+              </thead>
+              <tbody id="batch-tbody">
+                <tr><td colspan="9" class="empty-muted">Choose a folder and click <strong>Scan Folder</strong> to begin.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HISTORY & UNDO -->
+      <section id="tab-history" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Rename &amp; Copy History</h2>
+            <button id="btn-refresh-history" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+          <p class="card-desc">
+            Every live auto-rename and batch operation is logged here. Click <strong>Undo</strong> to restore the original filename (or remove the copied file).
+          </p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Mode</th>
+                  <th>Original → New Filename</th>
+                  <th>Tags</th>
+                  <th>Source</th>
+                  <th style="width:96px">Action</th>
+                </tr>
+              </thead>
+              <tbody id="history-tbody">
+                <tr><td colspan="6" class="empty-muted">No operations recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS & FOLDERS -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="two-col">
+          <!-- Naming & General -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Filename Format &amp; Live Tracking</h2>
+            </div>
+
+            <div class="field">
+              <label for="cfg-template">Filename Template</label>
+              <input id="cfg-template" type="text" value="{date}_{map}_{kills}_{weapon}_{clutch}" />
+              <div class="token-row">
+                <span class="token-chip" data-token="{date}">{date}</span>
+                <span class="token-chip" data-token="{map}">{map}</span>
+                <span class="token-chip" data-token="{kills}">{kills}</span>
+                <span class="token-chip" data-token="{weapon}">{weapon}</span>
+                <span class="token-chip" data-token="{clutch}">{clutch}</span>
+                <span class="token-chip" data-token="{hs}">{hs}</span>
+                <span class="token-chip" data-token="{round}">{round}</span>
+              </div>
+              <div class="preview-box">
+                Preview: <code id="template-preview">2026-12-25_Mirage_4K_AK47_1v2Clutch.mp4</code>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-top: 14px;">
+              <div class="field span-3">
+                <label for="cfg-player-name">Your In-Game CS2 Name (Optional AI Hint)</label>
+                <input id="cfg-player-name" type="text" placeholder="e.g. s1mple" />
+              </div>
+              <div class="field span-3">
+                <label for="cfg-lookback">Default Replay Length (Seconds)</label>
+                <input id="cfg-lookback" type="number" min="10" max="300" value="45" />
+              </div>
+            </div>
+
+            <div class="stack-checks">
+              <label class="checkbox-inline">
+                <input id="cfg-auto-live" type="checkbox" checked />
+                Automatically rename/copy new clips while CS2 GSI is running
+              </label>
+              <label class="checkbox-inline">
+                <input id="cfg-fallback-ai" type="checkbox" />
+                If a new clip has no live GSI data (e.g. demo recording), run Video Analyzer automatically
+              </label>
+            </div>
+          </div>
+
+          <!-- Gemini AI & CS2 GSI Setup -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Gemini Vision AI &amp; CS2 GSI Setup</h2>
+            </div>
+
+            <div class="field">
+              <label for="cfg-gemini-key">Gemini API Key (Stored locally on your PC)</label>
+              <div class="input-with-btn">
+                <input id="cfg-gemini-key" type="password" placeholder="AIza..." autocomplete="off" />
+                <button id="btn-toggle-key" type="button" class="btn btn-ghost btn-sm">Show</button>
+              </div>
+              <small class="hint">
+                Used for high-accuracy Map, Kill Count, Weapon, and Clutch detection on backlog clips.
+                Leave blank to run 100% offline with OpenCV.
+              </small>
+            </div>
+
+            <div class="field" style="margin-top: 12px;">
+              <label for="cfg-gemini-model">Gemini Model</label>
+              <select id="cfg-gemini-model">
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; Accurate — Recommended)</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro (Highest Accuracy)</option>
+                <option value="gemini-2.0-flash">gemini-2.0-flash (Lightweight)</option>
+              </select>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="field">
+              <label>CS2 Game State Integration Config</label>
+              <p id="detected-cfg-info" class="hint">Checking Steam installation…</p>
+              <div class="toolbar-inline" style="margin-top: 8px;">
+                <button id="btn-install-cfg" type="button" class="btn btn-primary btn-sm">Auto-Install into CS2</button>
+                <a href="/api/gsi/cfg" class="btn btn-secondary btn-sm">Download .cfg File</a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Per-Folder Configuration -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Per-Folder Watch &amp; Organization Rules</h2>
+            <div class="toolbar-inline">
+              <button id="btn-detect-folders" type="button" class="btn btn-secondary btn-sm">Auto-Detect NVIDIA &amp; Medal</button>
+              <button id="btn-add-folder" type="button" class="btn btn-secondary btn-sm">+ Add Folder</button>
+            </div>
+          </div>
+          <p class="card-desc">
+            Configure each recorder independently — e.g., <strong>Rename in place</strong> for NVIDIA Instant Replay and
+            <strong>Copy to organized folder</strong> for Medal TV.
+          </p>
+          <div id="settings-folders-container" class="folders-editor"></div>
+          <div class="toolbar-row" style="margin-top: 16px;">
+            <div class="spacer"></div>
+            <button id="btn-save-settings" type="button" class="btn btn-primary">Save All Settings</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <datalist id="cs2-maps-list"></datalist>
+  <datalist id="cs2-weapons-list"></datalist>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

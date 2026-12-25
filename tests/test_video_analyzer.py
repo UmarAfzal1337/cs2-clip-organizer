@@ -1,0 +1,79 @@
+"""Tests for VideoAnalyzer: offline OpenCV red-bordered killfeed detector & Gemini JSON parser."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from cs2_clip_organizer.video_analyzer import (
+    HAS_OPENCV,
+    VideoAnalyzer,
+    parse_gemini_clip_response,
+    probe_video_duration,
+)
+
+
+def test_parse_gemini_clip_response_normalizes_fields():
+    raw = """```json
+    {
+      "map_name": "de_ancient",
+      "kills": 4,
+      "headshots": 3,
+      "weapon": "Desert Eagle",
+      "weapons": ["Desert Eagle", "AK-47"],
+      "clutch": "1v3",
+      "confidence": 0.94,
+      "notes": "4K on Ancient A site with Deagle 1v3 clutch"
+    }
+    ```"""
+    meta = parse_gemini_clip_response(raw, clip_date="2026-12-25")
+    assert meta.map_name == "Ancient"
+    assert meta.kills == 4
+    assert meta.headshots == 3
+    assert meta.weapon == "Deagle"
+    assert meta.weapons == ["Deagle", "AK47"]
+    assert meta.clutch == "1v3Clutch"
+    assert meta.source == "gemini"
+    assert meta.date == "2026-12-25"
+
+
+@pytest.mark.skipif(not HAS_OPENCV, reason="OpenCV not installed")
+def test_offline_analyzer_detects_synthetic_cs2_red_killfeed_boxes(tmp_path: Path):
+    import cv2
+    import numpy as np
+
+    video_path = tmp_path / "Counter-Strike 2 2026.12.25 - 20.10.00.01.DVR.mp4"
+    width, height, fps = 1280, 720, 10
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(video_path), fourcc, fps, (width, height))
+    assert writer.isOpened()
+
+    def draw_killfeed_box(img, slot_idx: int) -> None:
+        # Top-right killfeed box with bright red border and dark translucent interior (BGR)
+        x1, x2 = 920, 1255
+        y1 = 42 + slot_idx * 36
+        y2 = y1 + 26
+        cv2.rectangle(img, (x1, y1), (x2, y2), (18, 22, 28), thickness=-1)
+        cv2.rectangle(img, (x1, y1), (x2, y2), (25, 30, 235), thickness=2)
+
+    # 8 seconds (80 frames): 0 kills -> 1 kill -> 2 kills -> 3 kills
+    for f in range(80):
+        frame = np.full((height, width, 3), 45, dtype=np.uint8)
+        if f >= 15:
+            draw_killfeed_box(frame, 0)
+        if f >= 35:
+            draw_killfeed_box(frame, 1)
+        if f >= 55:
+            draw_killfeed_box(frame, 2)
+        writer.write(frame)
+    writer.release()
+
+    duration = probe_video_duration(video_path)
+    assert duration is not None and 7.0 <= duration <= 9.0
+
+    analyzer = VideoAnalyzer(gemini_api_key="")
+    meta = analyzer.analyze(video_path, engine="offline")
+    assert meta.source == "offline"
+    assert meta.kills == 3
+    assert meta.date == "2026-12-25"

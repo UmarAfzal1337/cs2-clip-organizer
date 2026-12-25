@@ -1,0 +1,488 @@
+"""FastAPI application serving CS2 GSI ingestion, batch organizer API, and Web Dashboard."""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import ConfigManager
+from .cs2_constants import KNOWN_MAPS_LIST, KNOWN_WEAPONS_LIST, VIDEO_EXTENSIONS
+from .file_organizer import (
+    FileOrganizer,
+    build_clip_filename,
+    compute_destination_path,
+    extract_date_from_file,
+)
+from .gsi_cfg import (
+    GSI_CFG_FILENAME,
+    detect_cs2_cfg_directories,
+    install_gsi_cfg,
+    render_gsi_cfg,
+)
+from .gsi_tracker import GSITracker
+from .models import (
+    AnalyzerEngine,
+    AppConfig,
+    BatchClipProposal,
+    BatchJobStatus,
+    ClipMetadata,
+    FolderMode,
+    ScannedClip,
+)
+from .system_utils import detect_recorder_folders, open_folder_dialog
+from .video_analyzer import HAS_GENAI, HAS_OPENCV, VideoAnalyzer, probe_video_duration
+from .watcher import ClipWatcherService
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+class ScanRequest(BaseModel):
+    folder_path: str
+    recursive: bool = False
+
+
+class AnalyzeRequest(BaseModel):
+    file_paths: list[str]
+    engine: AnalyzerEngine = "auto"
+    mode: FolderMode = "rename"
+    output_dir: str = ""
+    group_by_map: bool = False
+
+
+class ApplyItem(BaseModel):
+    source_path: str
+    metadata: ClipMetadata
+    mode: FolderMode = "rename"
+    output_dir: str = ""
+    group_by_map: bool = False
+    folder_name: str = "Batch Organizer"
+
+
+class ApplyRequest(BaseModel):
+    items: list[ApplyItem]
+
+
+class PreviewFilenameRequest(BaseModel):
+    metadata: ClipMetadata
+    template: str | None = None
+    extension: str = ".mp4"
+
+
+class InstallGsiRequest(BaseModel):
+    custom_cfg_dir: str | None = None
+
+
+class SimulateGsiRequest(BaseModel):
+    map_name: str = "de_mirage"
+    kills: int = Field(default=4, ge=1, le=5)
+    weapon: str = "weapon_ak47"
+    clutch_1v: int = Field(default=2, ge=0, le=5)
+
+
+def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> FastAPI:
+    """Factory that creates a fully wired FastAPI instance (easy to test with isolated data_dir)."""
+    config_manager = ConfigManager(data_dir=data_dir)
+    gsi_tracker = GSITracker(expected_token=config_manager.config.gsi_token)
+    file_organizer = FileOrganizer(data_dir=config_manager.data_dir)
+    watcher = ClipWatcherService(
+        config_manager=config_manager,
+        gsi_tracker=gsi_tracker,
+        file_organizer=file_organizer,
+    )
+
+    jobs_lock = threading.Lock()
+    batch_jobs: dict[str, BatchJobStatus] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if start_watcher:
+            watcher.start()
+        try:
+            yield
+        finally:
+            watcher.stop()
+
+    app = FastAPI(title="CS2 Clip Organizer", version="1.0.0", lifespan=lifespan)
+
+    # Store references on app.state for tests/inspection
+    app.state.config_manager = config_manager
+    app.state.gsi_tracker = gsi_tracker
+    app.state.file_organizer = file_organizer
+    app.state.watcher = watcher
+
+    # --- CS2 Game State Integration endpoint ---
+
+    @app.post("/gsi")
+    async def receive_gsi(request: Request) -> dict[str, Any]:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Expected JSON object payload")
+        return gsi_tracker.process_payload(payload)
+
+    @app.post("/api/gsi/simulate")
+    def simulate_gsi(req: SimulateGsiRequest) -> dict[str, Any]:
+        """Inject a realistic sequence of CS2 GSI kill & clutch payloads for testing."""
+        now = time.time()
+        round_num = max(1, gsi_tracker.current_round + 1)
+        steam_id = "76561198000000001"
+        p_name = config_manager.config.player_name or "CreatorPOV"
+
+        base_players: dict[str, Any] = {
+            steam_id: {"team": "CT", "state": {"health": 78}},
+        }
+        # Populate enemies based on clutch setting
+        enemies_total = max(req.kills, req.clutch_1v)
+        for i in range(enemies_total):
+            base_players[f"enemy_{i}"] = {"team": "T", "state": {"health": 100}}
+
+        for k in range(1, req.kills + 1):
+            # Mark enemies killed so far as 0 HP
+            players_snapshot = {
+                pid: {"team": p["team"], "state": dict(p["state"])}
+                for pid, p in base_players.items()
+            }
+            alive_enemies_before = max(1, enemies_total - (k - 1))
+            for dead_idx in range(k - 1):
+                players_snapshot[f"enemy_{dead_idx}"]["state"]["health"] = 0
+
+            # If clutch_1v > 0, make player last alive teammate once enemies <= clutch_1v
+            if req.clutch_1v == 0:
+                players_snapshot["teammate_1"] = {"team": "CT", "state": {"health": 100}}
+            elif alive_enemies_before > req.clutch_1v:
+                players_snapshot["teammate_1"] = {"team": "CT", "state": {"health": 100}}
+
+            payload = {
+                "auth": {"token": config_manager.config.gsi_token},
+                "provider": {"steamid": steam_id, "name": "Counter-Strike 2"},
+                "map": {
+                    "name": req.map_name,
+                    "round": round_num,
+                    "team_ct": {"score": 9},
+                    "team_t": {"score": 8},
+                },
+                "round": {"phase": "live"},
+                "player": {
+                    "steamid": steam_id,
+                    "name": p_name,
+                    "team": "CT",
+                    "state": {
+                        "health": 78,
+                        "round_kills": k,
+                        "round_killhs": min(k, max(1, k - 1)),
+                    },
+                    "weapons": {
+                        "weapon_0": {"name": req.weapon, "state": "active"},
+                    },
+                },
+                "allplayers": players_snapshot,
+            }
+            gsi_tracker.process_payload(payload, now=now - (req.kills - k) * 2.5)
+
+        # Round win payload to confirm clutch
+        gsi_tracker.process_payload(
+            {
+                "auth": {"token": config_manager.config.gsi_token},
+                "provider": {"steamid": steam_id},
+                "map": {
+                    "name": req.map_name,
+                    "round": round_num,
+                    "team_ct": {"score": 10},
+                    "team_t": {"score": 8},
+                },
+                "round": {"phase": "over", "win_team": "CT"},
+                "player": {
+                    "steamid": steam_id,
+                    "name": p_name,
+                    "team": "CT",
+                    "state": {
+                        "health": 78,
+                        "round_kills": req.kills,
+                        "round_killhs": min(req.kills, max(1, req.kills - 1)),
+                    },
+                    "weapons": {"weapon_0": {"name": req.weapon, "state": "active"}},
+                },
+            },
+            now=now,
+        )
+
+        matched = gsi_tracker.query_clip_window(clip_end_ts=now + 0.5, duration_seconds=30.0)
+        preview = (
+            build_clip_filename(matched, ".mp4", template=config_manager.config.filename_template)
+            if matched
+            else ""
+        )
+        return {
+            "status": "simulated",
+            "matched_metadata": matched.model_dump() if matched else None,
+            "preview_filename": preview,
+            "gsi": gsi_tracker.get_status(),
+        }
+
+    # --- Status & Config ---
+
+    @app.get("/api/status")
+    def get_status() -> dict[str, Any]:
+        cfg = config_manager.config
+        return {
+            "gsi": gsi_tracker.get_status(),
+            "watcher": watcher.get_status(),
+            "capabilities": {
+                "opencv": HAS_OPENCV,
+                "gemini_sdk": HAS_GENAI,
+                "gemini_configured": bool(cfg.gemini_api_key),
+                "detected_cs2_cfg_dirs": [str(p) for p in detect_cs2_cfg_directories()],
+            },
+            "constants": {
+                "maps": KNOWN_MAPS_LIST,
+                "weapons": KNOWN_WEAPONS_LIST,
+            },
+        }
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        return config_manager.config.model_dump()
+
+    @app.put("/api/config")
+    def update_config(new_config: AppConfig) -> dict[str, Any]:
+        saved = config_manager.update(new_config)
+        gsi_tracker.expected_token = saved.gsi_token
+        if start_watcher:
+            watcher.restart()
+        return saved.model_dump()
+
+    @app.post("/api/preview-filename")
+    def preview_filename(req: PreviewFilenameRequest) -> dict[str, str]:
+        tpl = req.template or config_manager.config.filename_template
+        return {"filename": build_clip_filename(req.metadata, req.extension, template=tpl)}
+
+    # --- GSI Config download & auto-install ---
+
+    @app.get("/api/gsi/cfg")
+    def download_gsi_cfg() -> PlainTextResponse:
+        cfg = config_manager.config
+        content = render_gsi_cfg(host=cfg.host, port=cfg.port, token=cfg.gsi_token)
+        return PlainTextResponse(
+            content=content,
+            headers={"Content-Disposition": f'attachment; filename="{GSI_CFG_FILENAME}"'},
+        )
+
+    @app.post("/api/gsi/install-cfg")
+    def api_install_gsi_cfg(req: InstallGsiRequest) -> dict[str, str]:
+        cfg = config_manager.config
+        try:
+            installed_path = install_gsi_cfg(
+                host=cfg.host,
+                port=cfg.port,
+                token=cfg.gsi_token,
+                custom_cfg_dir=req.custom_cfg_dir,
+            )
+            return {"installed_path": str(installed_path)}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed writing GSI config: {exc}") from exc
+
+    # --- Native Folder Picker & Recorder Auto-Detection ---
+
+    @app.get("/api/system/detect-folders")
+    def api_detect_folders() -> dict[str, Any]:
+        return detect_recorder_folders()
+
+    @app.post("/api/system/browse-folder")
+    async def api_browse_folder(request: Request) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:
+            pass
+        initial_dir = str(body.get("initial_dir") or "")
+        title = str(body.get("title") or "Select Clips Folder")
+        try:
+            selected = open_folder_dialog(initial_dir=initial_dir, title=title)
+            return {"path": selected or "", "cancelled": selected is None}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+    # --- Batch Backlog Organizer ---
+
+    @app.post("/api/batch/scan")
+    def scan_folder(req: ScanRequest) -> dict[str, Any]:
+        folder = Path(req.folder_path).expanduser()
+        if not folder.exists() or not folder.is_dir():
+            raise HTTPException(status_code=404, detail=f"Folder not found: {folder}")
+
+        iterator = folder.rglob("*") if req.recursive else folder.iterdir()
+        clips: list[ScannedClip] = []
+        date_fmt = config_manager.config.date_format
+
+        for entry in sorted(iterator, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+            if not entry.is_file() or entry.suffix.lower() not in VIDEO_EXTENSIONS:
+                continue
+            try:
+                size_mb = round(entry.stat().st_size / (1024 * 1024), 2)
+            except OSError:
+                size_mb = 0.0
+            clips.append(
+                ScannedClip(
+                    path=str(entry),
+                    filename=entry.name,
+                    size_mb=size_mb,
+                    duration_sec=probe_video_duration(entry),
+                    recorded_date=extract_date_from_file(entry, date_format=date_fmt),
+                )
+            )
+        return {"folder": str(folder), "count": len(clips), "clips": [c.model_dump() for c in clips]}
+
+    @app.post("/api/batch/analyze")
+    def start_batch_analysis(req: AnalyzeRequest) -> dict[str, Any]:
+        if not req.file_paths:
+            raise HTTPException(status_code=400, detail="No clip files provided for analysis.")
+
+        cfg = config_manager.config
+        job_id = uuid.uuid4().hex[:10]
+        job = BatchJobStatus(
+            job_id=job_id,
+            status="queued",
+            engine_used=req.engine,
+            total=len(req.file_paths),
+            completed=0,
+        )
+        with jobs_lock:
+            batch_jobs[job_id] = job
+
+        def _worker() -> None:
+            analyzer = VideoAnalyzer(
+                gemini_api_key=cfg.gemini_api_key,
+                gemini_model=cfg.gemini_model,
+                player_name=cfg.player_name,
+                date_format=cfg.date_format,
+            )
+            with jobs_lock:
+                job.status = "running"
+
+            for fpath_str in req.file_paths:
+                fpath = Path(fpath_str)
+                with jobs_lock:
+                    job.current_file = fpath.name
+                try:
+                    duration = probe_video_duration(fpath)
+                    meta = analyzer.analyze(fpath, engine=req.engine)
+                    dest = compute_destination_path(
+                        source_path=fpath,
+                        metadata=meta,
+                        mode=req.mode,
+                        output_dir=req.output_dir,
+                        group_by_map=req.group_by_map,
+                        template=cfg.filename_template,
+                        date_format=cfg.date_format,
+                    )
+                    proposal = BatchClipProposal(
+                        source_path=str(fpath),
+                        original_filename=fpath.name,
+                        duration_sec=duration,
+                        metadata=meta,
+                        proposed_filename=dest.name,
+                        proposed_dest_path=str(dest),
+                        selected=True,
+                    )
+                except Exception as exc:
+                    fallback_meta = ClipMetadata(
+                        map_name="Unknown",
+                        date=extract_date_from_file(fpath, date_format=cfg.date_format),
+                        source="offline",
+                        notes=f"Analysis error: {exc}",
+                    )
+                    proposal = BatchClipProposal(
+                        source_path=str(fpath),
+                        original_filename=fpath.name,
+                        metadata=fallback_meta,
+                        proposed_filename=fpath.name,
+                        proposed_dest_path=str(fpath),
+                        selected=False,
+                        error=str(exc),
+                    )
+                with jobs_lock:
+                    job.proposals.append(proposal)
+                    job.completed += 1
+
+            with jobs_lock:
+                job.current_file = ""
+                job.status = "completed"
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return job.model_dump()
+
+    @app.get("/api/batch/jobs/{job_id}")
+    def get_batch_job(job_id: str) -> dict[str, Any]:
+        with jobs_lock:
+            job = batch_jobs.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Batch job not found")
+            return job.model_dump()
+
+    @app.post("/api/batch/apply")
+    def apply_batch_renames(req: ApplyRequest) -> dict[str, Any]:
+        cfg = config_manager.config
+        applied: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+
+        for item in req.items:
+            try:
+                src = Path(item.source_path)
+                entry = file_organizer.apply_operation(
+                    source_path=src,
+                    metadata=item.metadata,
+                    mode=item.mode,
+                    output_dir=item.output_dir,
+                    group_by_map=item.group_by_map,
+                    template=cfg.filename_template,
+                    date_format=cfg.date_format,
+                    folder_name=item.folder_name,
+                )
+                watcher.mark_ignored(Path(entry.dest_path))
+                applied.append(entry.model_dump())
+            except Exception as exc:
+                errors.append({"source_path": item.source_path, "error": str(exc)})
+
+        return {"applied_count": len(applied), "applied": applied, "errors": errors}
+
+    # --- History & Undo ---
+
+    @app.get("/api/history")
+    def list_history(limit: int = 100) -> dict[str, Any]:
+        entries = file_organizer.list_history(limit=limit)
+        return {"entries": [e.model_dump() for e in entries]}
+
+    @app.post("/api/history/{entry_id}/undo")
+    def undo_history_entry(entry_id: str) -> dict[str, Any]:
+        try:
+            entry = file_organizer.undo(entry_id)
+            if entry.mode != "copy":
+                watcher.mark_ignored(Path(entry.source_path))
+            return entry.model_dump()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # --- Static Web Dashboard ---
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+        @app.get("/")
+        def serve_index() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
+
+    return app
