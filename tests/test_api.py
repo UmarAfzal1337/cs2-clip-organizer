@@ -26,7 +26,7 @@ def test_end_to_end_gsi_and_batch_workflow(tmp_path: Path):
     # 1. Dashboard HTML loads
     r = client.get("/")
     assert r.status_code == 200
-    assert "CS2 Clip Organizer" in r.text
+    assert "CS2 Clips Organizer 1.1" in r.text
 
     # 2. Simulate live 4K 1v2 Clutch GSI
     sim = client.post(
@@ -44,7 +44,7 @@ def test_end_to_end_gsi_and_batch_workflow(tmp_path: Path):
     # 3. Download GSI .cfg
     cfg_resp = client.get("/api/gsi/cfg")
     assert cfg_resp.status_code == 200
-    assert '"CS2 Clip Organizer"' in cfg_resp.text
+    assert '"CS2 Clips Organizer 1.1"' in cfg_resp.text
     assert "/gsi" in cfg_resp.text
 
     # 4. Scan backlog folder

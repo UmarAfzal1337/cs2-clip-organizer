@@ -13,7 +13,7 @@ GSI_CFG_FILENAME = "gamestate_integration_cliporganizer.cfg"
 def render_gsi_cfg(host: str = "127.0.0.1", port: int = 47200, token: str = "cs2_clip_organizer_secret") -> str:
     """Render Valve KeyValues format GSI config for Counter-Strike 2."""
     uri = f"http://{host}:{port}/gsi"
-    return f'''"CS2 Clip Organizer"
+    return f'''"CS2 Clips Organizer 1.1"
 {{
  "uri" "{uri}"
  "timeout" "5.0"

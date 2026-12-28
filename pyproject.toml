@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cs2-clip-organizer"
-version = "1.0.0"
-description = "Live CS2 Game State Integration + AI/Offline Video Clip Renamer"
+version = "1.1.0"
+description = "CS2 Clips Organizer 1.1 — Live CS2 Game State Integration + AI/Offline Video Clip Renamer"
 requires-python = ">=3.10"
 
 [tool.pytest.ini_options]

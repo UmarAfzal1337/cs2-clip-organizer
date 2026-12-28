@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title CS2 Clip Organizer (System Tray)
+title CS2 Clips Organizer 1.1 (System Tray)
 
 cd /d "%~dp0"
 

@@ -617,7 +617,7 @@ def apply_github_update(
                 "current_commit": cur,
                 "deps_updated": deps_updated,
                 "output": (proc.stdout or "").strip(),
-                "message": f"Updated to {cur}! Restart CS2 Clip Organizer to load all changes.",
+                "message": f"Updated to {cur}! Restart CS2 Clips Organizer 1.1 to load all changes.",
             }
         # If git pull failed (e.g. git not configured) and we have API access, fall through to incremental blob sync
         if not token:
@@ -670,7 +670,7 @@ def apply_github_update(
         "current_commit": latest,
         "updated_files": updated_files,
         "deps_updated": deps_updated,
-        "message": f"Updated {len(updated_files)} file(s) from GitHub ({latest})! Restart CS2 Clip Organizer to apply.",
+        "message": f"Updated {len(updated_files)} file(s) from GitHub ({latest})! Restart CS2 Clips Organizer 1.1 to apply.",
     }
 
 
@@ -760,7 +760,7 @@ def generate_cs2_ico(target_path: Path) -> Path | None:
 
 def create_windows_desktop_shortcut(data_dir: Path, repo_dir: Path | None = None) -> dict[str, str]:
     """
-    Create a Windows Desktop .lnk shortcut that launches CS2 Clip Organizer silently
+    Create a Windows Desktop .lnk shortcut that launches CS2 Clips Organizer 1.1 silently
     (via pythonw.exe --tray, zero CMD window) with a custom CS2 .ico icon.
     """
     if platform.system() != "Windows":
@@ -778,7 +778,7 @@ def create_windows_desktop_shortcut(data_dir: Path, repo_dir: Path | None = None
     if not desktop.exists() and onedrive_desktop.exists():
         desktop = onedrive_desktop
 
-    shortcut_path = desktop / "CS2 Clip Organizer.lnk"
+    shortcut_path = desktop / "CS2 Clips Organizer 1.1.lnk"
 
     def _ps_esc(val: str) -> str:
         return val.replace("'", "''")
@@ -790,7 +790,7 @@ def create_windows_desktop_shortcut(data_dir: Path, repo_dir: Path | None = None
         f"$s.TargetPath = '{_ps_esc(target_exe)}'; "
         f"$s.Arguments = '{_ps_esc(arguments)}'; "
         f"$s.WorkingDirectory = '{_ps_esc(str(root))}'; "
-        "$s.Description = 'CS2 Clip Organizer — Live GSI & Backlog Video Renamer'; "
+        "$s.Description = 'CS2 Clips Organizer 1.1 — Live GSI & Backlog Video Renamer'; "
         f"{icon_line}"
         "$s.Save()"
     )

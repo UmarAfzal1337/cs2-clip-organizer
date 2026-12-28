@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Build CS2 Clip Organizer EXE (No Console)
+title Build CS2 Clips Organizer 1.1 EXE (No Console)
 
 cd /d "%~dp0"
 
@@ -22,13 +22,13 @@ echo Generating CS2 app icon...
 set ICON_ARG=
 if exist "build\cs2_clip_organizer.ico" set ICON_ARG=--icon "build\cs2_clip_organizer.ico"
 
-echo Building standalone windowless CS2ClipOrganizer.exe...
+echo Building standalone windowless CS2ClipsOrganizer1.1.exe...
 ".venv\Scripts\pyinstaller.exe" ^
     --noconfirm ^
     --onefile ^
     --noconsole ^
     %ICON_ARG% ^
-    --name "CS2ClipOrganizer" ^
+    --name "CS2ClipsOrganizer1.1" ^
     --add-data "cs2_clip_organizer/static;cs2_clip_organizer/static" ^
     --hidden-import "uvicorn.logging" ^
     --hidden-import "uvicorn.loops.auto" ^
@@ -44,5 +44,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo [SUCCESS] Built windowless dist\CS2ClipOrganizer.exe (zero CMD window!)
+echo [SUCCESS] Built windowless dist\CS2ClipsOrganizer1.1.exe (zero CMD window!)
 pause

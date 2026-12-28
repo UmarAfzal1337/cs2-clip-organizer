@@ -59,7 +59,7 @@ def run_tray_icon(
         try:
             icon.notify(
                 "Live clip watching paused." if paused else "Live clip watching resumed.",
-                "CS2 Clip Organizer",
+                "CS2 Clips Organizer 1.1",
             )
         except Exception:
             pass
@@ -70,22 +70,22 @@ def run_tray_icon(
         on_quit()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Open CS2 Clip Organizer", _open_app, default=True),
+        pystray.MenuItem("Open CS2 Clips Organizer 1.1", _open_app, default=True),
         pystray.MenuItem("Open in Regular Browser", _open_browser),
         pystray.MenuItem(
             lambda _item: "Resume Live Watching" if is_paused_fn() else "Pause Live Watching",
             _toggle_pause,
         ),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Quit CS2 Clip Organizer", _quit),
+        pystray.MenuItem("Quit CS2 Clips Organizer 1.1", _quit),
     )
 
     icon = pystray.Icon(
         "cs2_clip_organizer",
         _create_tray_icon_image(),
-        "CS2 Clip Organizer",
+        "CS2 Clips Organizer 1.1",
         menu=menu,
     )
-    register_tray_notifier(lambda msg, title="CS2 Clip Organizer": icon.notify(msg, title))
+    register_tray_notifier(lambda msg, title="CS2 Clips Organizer 1.1": icon.notify(msg, title))
     icon.run()
     return True

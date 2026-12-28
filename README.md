@@ -1,4 +1,4 @@
-# CS2 Clip Organizer
+# CS2 Clips Organizer 1.1
 
 Automatically name, organize, browse, and trim your **Counter-Strike 2** clips with **Map, Kill Count, Weapon, Date, Clutch, 1–10 Highlight Rating, Special Tags, and TikTok/Shorts Captions** — built for content creators recording with **NVIDIA Instant Replay**, **Medal TV**, or any custom clips folder.
 
@@ -41,10 +41,10 @@ Choose either option:
 2. On the **very first run**, a setup window will automatically:
    - Create a local `.venv` folder inside the project.
    - Install all required packages (`FastAPI`, `OpenCV`, `watchdog`, `google-genai`, `imageio-ffmpeg`, `pystray`, `Pillow`).
-   - Close the setup window automatically and open **CS2 Clip Organizer** as a standalone desktop window + a **CS2 icon in your Windows System Tray**.
+   - Close the setup window automatically and open **CS2 Clips Organizer 1.1** as a standalone desktop window + a **CS2 icon in your Windows System Tray**.
 3. **Create a Desktop Shortcut (Zero CMD Window):**
    - Inside the app, go to **Settings & Folders** → click **"Create Desktop Shortcut (No CMD)"**.
-   - From now on, just double-click **CS2 Clip Organizer** on your Desktop (or **`CS2 Clip Organizer.vbs`** in the app folder) to open it with zero black CMD window!
+   - From now on, just double-click **CS2 Clips Organizer 1.1** on your Desktop (or **`CS2 Clips Organizer 1.1.vbs`** in the app folder) to open it with zero black CMD window!
    - When you close the app window, it stays running quietly in your **Windows System Tray** so live CS2 auto-renaming keeps working while you game. Right-click the tray icon to **Open**, **Pause/Resume Watching**, or **Quit**.
 
 ---
@@ -129,7 +129,7 @@ Empty tokens (like `{clutch}` on non-clutch clips) are stripped cleanly with no 
 ---
 
 ## Optional: Build a Standalone Windowless `.exe`
-Double-click **`build_exe.bat`** to generate a single-file, zero-CMD **`dist\CS2ClipOrganizer.exe`** with the custom CS2 icon via PyInstaller.
+Double-click **`build_exe.bat`** to generate a single-file, zero-CMD **`dist\CS2ClipsOrganizer1.1.exe`** with the custom CS2 icon via PyInstaller.
 
 ---
 

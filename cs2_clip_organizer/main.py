@@ -1,4 +1,4 @@
-"""Entrypoint for running CS2 Clip Organizer locally (App Window + System Tray, zero CMD)."""
+"""Entrypoint for running CS2 Clips Organizer 1.1 locally (App Window + System Tray, zero CMD)."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _open_window_later(url: str, prefer_app_window: bool = True, delay: float = 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CS2 Clip Organizer — Live GSI & Backlog Clip Renamer")
+    parser = argparse.ArgumentParser(description="CS2 Clips Organizer 1.1 — Live GSI & Backlog Clip Renamer")
     parser.add_argument("--host", default=None, help="Bind host (default from config, usually 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default from config, usually 47200)")
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open dashboard window")
@@ -95,7 +95,7 @@ def main() -> None:
         return
 
     print("============================================================")
-    print("  CS2 Clip Organizer")
+    print("  CS2 Clips Organizer 1.1")
     print(f"  Dashboard:    {url}")
     print(f"  CS2 GSI URL:  {url}/gsi")
     print("============================================================")

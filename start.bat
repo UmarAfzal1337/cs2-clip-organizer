@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title CS2 Clip Organizer Setup
+title CS2 Clips Organizer 1.1 Setup
 
 cd /d "%~dp0"
 

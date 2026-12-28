@@ -1,3 +1,3 @@
-"""CS2 Clip Organizer — Live CS2 GSI + AI/Offline Video Clip Renamer."""
+"""CS2 Clips Organizer 1.1 — Live CS2 GSI + AI/Offline Video Clip Renamer."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

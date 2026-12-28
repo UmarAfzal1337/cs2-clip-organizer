@@ -331,7 +331,7 @@ class ClipWatcherService:
                 level="success",
             )
             if cfg.desktop_notifications:
-                send_desktop_notification("CS2 Clip Organizer", f"{action_verb}: {dest_path.name}")
+                send_desktop_notification("CS2 Clips Organizer 1.1", f"{action_verb}: {dest_path.name}")
             if self.on_clip_processed:
                 self.on_clip_processed(entry)
         except Exception as exc:

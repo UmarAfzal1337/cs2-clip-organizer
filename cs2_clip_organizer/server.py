@@ -196,7 +196,7 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
         finally:
             watcher.stop()
 
-    app = FastAPI(title="CS2 Clip Organizer", version="1.2.0", lifespan=lifespan)
+    app = FastAPI(title="CS2 Clips Organizer 1.1", version="1.1.0", lifespan=lifespan)
 
     # Store references on app.state for tests/inspection
     app.state.config_manager = config_manager
