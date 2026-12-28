@@ -82,6 +82,8 @@ def build_clip_filename(
     date_label = sanitize_filename_component(metadata.date or fallback_date or datetime.now().strftime("%Y-%m-%d"))
     hs_label = f"{metadata.headshots}HS" if metadata.headshots > 0 else ""
     round_label = f"R{metadata.round_num}" if metadata.round_num is not None and metadata.round_num > 0 else ""
+    rating_label = f"{metadata.rating}of10" if 1 <= metadata.rating <= 10 else ""
+    tags_label = "_".join(sanitize_filename_component(t) for t in (metadata.tags or [])[:2] if sanitize_filename_component(t))
 
     values = {
         "date": date_label,
@@ -91,6 +93,8 @@ def build_clip_filename(
         "clutch": clutch_label,
         "hs": hs_label,
         "round": round_label,
+        "rating": rating_label,
+        "tags": tags_label,
     }
 
     # Replace placeholders safely
@@ -134,6 +138,11 @@ def compute_destination_path(
     group_by_map: bool = False,
     template: str = "{date}_{map}_{kills}_{weapon}_{clutch}",
     date_format: str = "%Y-%m-%d",
+    quarantine_zero_kill_clips: bool = False,
+    quarantine_folder_name: str = "_0K_Review",
+    route_best_highlights: bool = False,
+    best_highlights_min_rating: int = 8,
+    best_highlights_folder_name: str = "Best_Highlights",
 ) -> Path:
     """Compute the proposed destination file path without touching disk."""
     fallback_date = extract_date_from_file(source_path, date_format=date_format)
@@ -149,7 +158,17 @@ def compute_destination_path(
     else:
         base_dir = source_path.parent
 
-    if group_by_map:
+    # Optional 0-Kill quarantine overrides map/best subfolders so accidental clips stay isolated
+    if quarantine_zero_kill_clips and metadata.kills <= 0:
+        q_name = _INVALID_FILENAME_CHARS_RE.sub("", quarantine_folder_name or "").strip(". ") or "_0K_Review"
+        base_dir = base_dir / q_name
+    elif route_best_highlights and metadata.rating >= best_highlights_min_rating:
+        b_name = _INVALID_FILENAME_CHARS_RE.sub("", best_highlights_folder_name or "").strip(". ") or "Best_Highlights"
+        base_dir = base_dir / b_name
+        if group_by_map:
+            map_folder = sanitize_filename_component(normalize_map_name(metadata.map_name)) or "Unknown"
+            base_dir = base_dir / map_folder
+    elif group_by_map:
         map_folder = sanitize_filename_component(normalize_map_name(metadata.map_name)) or "Unknown"
         base_dir = base_dir / map_folder
 
@@ -195,6 +214,11 @@ class FileOrganizer:
         template: str = "{date}_{map}_{kills}_{weapon}_{clutch}",
         date_format: str = "%Y-%m-%d",
         folder_name: str = "",
+        quarantine_zero_kill_clips: bool = False,
+        quarantine_folder_name: str = "_0K_Review",
+        route_best_highlights: bool = False,
+        best_highlights_min_rating: int = 8,
+        best_highlights_folder_name: str = "Best_Highlights",
     ) -> HistoryEntry:
         """Execute rename, copy, or move safely and record it for Undo."""
         src = Path(source_path)
@@ -209,6 +233,11 @@ class FileOrganizer:
             group_by_map=group_by_map,
             template=template,
             date_format=date_format,
+            quarantine_zero_kill_clips=quarantine_zero_kill_clips,
+            quarantine_folder_name=quarantine_folder_name,
+            route_best_highlights=route_best_highlights,
+            best_highlights_min_rating=best_highlights_min_rating,
+            best_highlights_folder_name=best_highlights_folder_name,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
 

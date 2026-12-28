@@ -6,6 +6,8 @@
     status: null,
     scannedClips: [],
     proposals: [],
+    galleryClips: [],
+    modalClip: null,
     activeJobId: null,
     pollTimer: null,
   };
@@ -63,6 +65,8 @@
     const clean = (v) => String(v || "").replace(/[<>:"/\\|?*]/g, "").replace(/\s+/g, "").trim();
     const map = clean(meta.map_name) || "UnknownMap";
     const mapVal = map.toLowerCase() === "unknown" ? "UnknownMap" : map;
+    const ratingVal = Number(meta.rating) || 0;
+    const tagsArr = Array.isArray(meta.tags) ? meta.tags : [];
     const mapTokens = {
       date: clean(meta.date),
       map: mapVal,
@@ -71,6 +75,8 @@
       clutch: clean(meta.clutch),
       hs: meta.headshots > 0 ? `${meta.headshots}HS` : "",
       round: meta.round_num > 0 ? `R${meta.round_num}` : "",
+      rating: ratingVal >= 1 && ratingVal <= 10 ? `${ratingVal}of10` : "",
+      tags: tagsArr.slice(0, 2).map(clean).filter(Boolean).join("_"),
     };
     let rendered = tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) => mapTokens[k.toLowerCase()] || "");
     rendered = rendered.replace(/[_\-\s]{2,}/g, "_").replace(/^[._\-\s]+|[._\-\s]+$/g, "");
@@ -112,6 +118,7 @@
       btn.classList.add("active");
       $(`tab-${btn.dataset.tab}`).classList.add("active");
       if (btn.dataset.tab === "history") loadHistory();
+      if (btn.dataset.tab === "gallery" && !state.galleryClips.length) loadGallery();
     });
   });
 
@@ -131,7 +138,7 @@
     const watcher = data.watcher || {};
     const caps = data.capabilities || {};
 
-    // Populate datalists once
+    // Populate datalists & gallery filter dropdowns once
     if (data.constants && !$("cs2-maps-list").children.length) {
       $("cs2-maps-list").innerHTML = data.constants.maps
         .map((m) => `<option value="${escapeHtml(m)}"></option>`)
@@ -139,6 +146,17 @@
       $("cs2-weapons-list").innerHTML = data.constants.weapons
         .map((w) => `<option value="${escapeHtml(w)}"></option>`)
         .join("");
+      $("gallery-filter-map").innerHTML =
+        '<option value="">All Maps</option>' +
+        data.constants.maps.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+      $("gallery-filter-weapon").innerHTML =
+        '<option value="">All Weapons</option>' +
+        data.constants.weapons.map((w) => `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`).join("");
+      $("gallery-filter-tag").innerHTML =
+        '<option value="">All Tags</option>' +
+        (data.constants.special_tags || [])
+          .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+          .join("");
     }
 
     // Header pill
@@ -186,10 +204,18 @@
         .join("");
     }
 
-    // Watched Folders
+    // Watched Folders & Pause State
     const badge = $("watcher-badge");
-    badge.textContent = watcher.running ? "Watching Active" : "Watcher Idle";
-    badge.className = watcher.running ? "badge emerald" : "badge muted";
+    const pauseBtn = $("btn-pause-watcher");
+    if (watcher.paused) {
+      badge.textContent = "Watching Paused";
+      badge.className = "badge gold";
+      pauseBtn.textContent = "Resume Watching";
+    } else {
+      badge.textContent = watcher.running ? "Watching Active" : "Watcher Idle";
+      badge.className = watcher.running ? "badge emerald" : "badge muted";
+      pauseBtn.textContent = "Pause Watching";
+    }
 
     const folderList = $("watched-folders-list");
     const folders = watcher.folders || [];
@@ -307,7 +333,13 @@
     $("cfg-player-name").value = cfg.player_name || "";
     $("cfg-lookback").value = cfg.default_clip_lookback_seconds || 45;
     $("cfg-auto-live").checked = Boolean(cfg.auto_process_live_clips);
+    $("cfg-desktop-notif").checked = cfg.desktop_notifications !== false;
     $("cfg-fallback-ai").checked = Boolean(cfg.fallback_to_video_analyzer_on_live_miss);
+    $("cfg-quarantine-0k").checked = Boolean(cfg.quarantine_zero_kill_clips);
+    $("cfg-quarantine-folder").value = cfg.quarantine_folder_name || "_0K_Review";
+    $("cfg-route-best").checked = Boolean(cfg.route_best_highlights);
+    $("cfg-best-min-rating").value = cfg.best_highlights_min_rating || 8;
+    $("cfg-best-folder").value = cfg.best_highlights_folder_name || "Best_Highlights";
     $("cfg-gemini-key").value = cfg.gemini_api_key || "";
     const modelSel = $("cfg-gemini-model");
     const chosenModel = cfg.gemini_model || "gemini-helium";
@@ -672,7 +704,13 @@
         player_name: $("cfg-player-name").value.trim(),
         default_clip_lookback_seconds: Number($("cfg-lookback").value) || 45,
         auto_process_live_clips: $("cfg-auto-live").checked,
+        desktop_notifications: $("cfg-desktop-notif").checked,
         fallback_to_video_analyzer_on_live_miss: $("cfg-fallback-ai").checked,
+        quarantine_zero_kill_clips: $("cfg-quarantine-0k").checked,
+        quarantine_folder_name: $("cfg-quarantine-folder").value.trim() || "_0K_Review",
+        route_best_highlights: $("cfg-route-best").checked,
+        best_highlights_min_rating: Math.max(1, Math.min(10, Number($("cfg-best-min-rating").value) || 8)),
+        best_highlights_folder_name: $("cfg-best-folder").value.trim() || "Best_Highlights",
         gemini_api_key: $("cfg-gemini-key").value.trim(),
         gemini_model: $("cfg-gemini-model").value,
         watch_folders: collectFoldersFromUI(),
@@ -867,7 +905,7 @@
   function renderBatchTable() {
     const tbody = $("batch-tbody");
     if (!state.proposals.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="empty-muted">No clips loaded.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11" class="empty-muted">No clips loaded.</td></tr>';
       updateApplyCount();
       return;
     }
@@ -885,12 +923,16 @@
             : m.source === "offline"
             ? '<span class="badge gold">Offline CV</span>'
             : '<span class="badge muted">Pending</span>';
+        const tagPills = (m.tags || [])
+          .map((t) => `<span class="badge gold" style="font-size:10.5px;padding:1px 6px;">${escapeHtml(t)}</span>`)
+          .join(" ");
 
         return `<tr data-idx="${idx}">
           <td><input type="checkbox" class="bp-select" ${p.selected ? "checked" : ""} /></td>
           <td>
             <div class="mono">${escapeHtml(p.original_filename)}</div>
             <div class="hint">${p.duration_sec ? `${p.duration_sec}s` : ""}${m.notes ? ` • ${escapeHtml(m.notes)}` : ""}</div>
+            ${tagPills ? `<div class="inline-badges" style="margin-top:4px;">${tagPills}</div>` : ""}
           </td>
           <td><input type="text" list="cs2-maps-list" class="bp-map" value="${escapeHtml(m.map_name)}" /></td>
           <td><input type="number" min="0" max="10" class="bp-kills" value="${Number(m.kills) || 0}" /></td>
@@ -906,9 +948,16 @@
               <option value="Clutch" ${m.clutch === "Clutch" ? "selected" : ""}>Clutch</option>
             </select>
           </td>
+          <td><input type="number" min="0" max="10" class="bp-rating" value="${Number(m.rating) || 0}" title="Highlight score 1–10" /></td>
           <td><input type="text" class="bp-date" value="${escapeHtml(m.date || "")}" /></td>
           <td>${srcBadge}</td>
           <td class="proposed-name bp-preview">${escapeHtml(preview)}</td>
+          <td>
+            <div class="toolbar-inline" style="gap:5px;">
+              <button type="button" class="btn btn-secondary btn-sm bp-play" title="Preview &amp; Trim clip">▶</button>
+              <button type="button" class="btn btn-ghost btn-sm bp-retry" title="Re-analyze this clip at Max Accuracy (14 frames)">Retry</button>
+            </div>
+          </td>
         </tr>`;
       })
       .join("");
@@ -922,6 +971,7 @@
         p.metadata.kills = Number(tr.querySelector(".bp-kills").value) || 0;
         p.metadata.weapon = tr.querySelector(".bp-weapon").value.trim();
         p.metadata.clutch = tr.querySelector(".bp-clutch").value;
+        p.metadata.rating = Math.max(0, Math.min(10, Number(tr.querySelector(".bp-rating").value) || 0));
         p.metadata.date = tr.querySelector(".bp-date").value.trim();
         const ext = p.original_filename.includes(".")
           ? `.${p.original_filename.split(".").pop().toLowerCase()}`
@@ -931,6 +981,43 @@
       };
       tr.querySelectorAll("input, select").forEach((el) => el.addEventListener("input", syncRow));
       tr.querySelectorAll("input, select").forEach((el) => el.addEventListener("change", syncRow));
+
+      tr.querySelector(".bp-play").addEventListener("click", () => {
+        const p = state.proposals[idx];
+        openPlayerModal({
+          path: p.source_path,
+          filename: p.original_filename,
+          metadata: p.metadata,
+          stream_url: `/api/media/stream?path=${encodeURIComponent(p.source_path)}`,
+        });
+      });
+
+      const retryBtn = tr.querySelector(".bp-retry");
+      retryBtn.addEventListener("click", async () => {
+        const p = state.proposals[idx];
+        retryBtn.disabled = true;
+        retryBtn.textContent = "…";
+        try {
+          const fresh = await api("/api/batch/reanalyze-one", {
+            method: "POST",
+            body: JSON.stringify({
+              source_path: p.source_path,
+              engine: $("batch-engine").value,
+              speed_preset: "thorough",
+              mode: $("batch-mode").value,
+              output_dir: $("batch-output-dir").value.trim(),
+              group_by_map: $("batch-group-map").checked,
+            }),
+          });
+          state.proposals[idx] = fresh;
+          renderBatchTable();
+          showToast(`Re-analyzed ${p.original_filename} at Max Accuracy!`, "success");
+        } catch (err) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry";
+          showToast(`Retry failed: ${err.message}`, "error");
+        }
+      });
     });
 
     $("btn-select-all").disabled = false;
@@ -1080,6 +1167,404 @@
   }
 
   $("btn-refresh-history").addEventListener("click", loadHistory);
+
+  // --- Watcher Pause / Resume ---
+  $("btn-pause-watcher").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/watcher/toggle-pause", { method: "POST" });
+      await loadStatus();
+      showToast(
+        res.paused ? "Live clip watching paused." : "Live clip watching resumed.",
+        "success"
+      );
+    } catch (err) {
+      showToast(`Failed toggling watcher: ${err.message}`, "error");
+    }
+  });
+
+  // --- One-Click Check / Apply Updates ---
+  async function runCheckUpdates() {
+    try {
+      const res = await api("/api/system/check-update");
+      const statusEl = $("update-status-text");
+      const applyBtn = $("btn-apply-update");
+      if (res.update_available) {
+        const preview = (res.commits || []).slice(0, 3).join(" • ");
+        statusEl.textContent = `${res.message}${preview ? ` (${preview})` : ""}`;
+        applyBtn.classList.remove("hidden");
+        showToast(`${res.message} Open Settings or click Install Update Now.`, "success");
+      } else {
+        statusEl.textContent = res.message || "You are up to date.";
+        applyBtn.classList.add("hidden");
+        showToast(res.message || "You are up to date.", "success");
+      }
+    } catch (err) {
+      showToast(`Update check failed: ${err.message}`, "error");
+    }
+  }
+
+  $("btn-check-updates").addEventListener("click", runCheckUpdates);
+  $("btn-check-updates-settings").addEventListener("click", runCheckUpdates);
+
+  $("btn-apply-update").addEventListener("click", async () => {
+    const btn = $("btn-apply-update");
+    btn.disabled = true;
+    btn.textContent = "Updating…";
+    try {
+      const res = await api("/api/system/apply-update", { method: "POST" });
+      $("update-status-text").textContent = res.message;
+      btn.classList.add("hidden");
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Install Update Now";
+    }
+  });
+
+  // --- Clipboard & Reveal Helpers ---
+  async function copyText(text, label = "Caption") {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label} copied to clipboard!`, "success");
+    } catch {
+      showToast("Could not copy automatically — select text and press Ctrl+C.", "error");
+    }
+  }
+
+  async function revealClip(path) {
+    try {
+      await api("/api/media/reveal", { method: "POST", body: JSON.stringify({ path }) });
+    } catch (err) {
+      showToast(`Could not open Explorer: ${err.message}`, "error");
+    }
+  }
+
+  // --- Visual Clip Gallery & Filters ---
+  $("btn-browse-gallery").addEventListener("click", () =>
+    browseFolderIntoInput($("gallery-folder-path"), "Select Clips Folder to Browse")
+  );
+
+  async function loadGallery() {
+    try {
+      $("gallery-count-label").textContent = "Loading clips…";
+      const res = await api("/api/library/list", {
+        method: "POST",
+        body: JSON.stringify({
+          folder_path: $("gallery-folder-path").value.trim(),
+          recursive: true,
+        }),
+      });
+      state.galleryClips = res.clips || [];
+      renderGallery();
+    } catch (err) {
+      $("gallery-count-label").textContent = "Failed loading clips";
+      showToast(`Gallery error: ${err.message}`, "error");
+    }
+  }
+
+  function renderGallery() {
+    const grid = $("gallery-grid");
+    const q = $("gallery-search").value.trim().toLowerCase();
+    const mapFilter = $("gallery-filter-map").value;
+    const minKills = Number($("gallery-filter-kills").value) || 0;
+    const weaponFilter = $("gallery-filter-weapon").value;
+    const minRating = Number($("gallery-filter-rating").value) || 0;
+    const tagFilter = $("gallery-filter-tag").value;
+    const clutchOnly = $("gallery-filter-clutch").checked;
+
+    const filtered = state.galleryClips.filter((clip) => {
+      const m = clip.metadata || {};
+      if (mapFilter && m.map_name !== mapFilter) return false;
+      if (minKills > 0 && (Number(m.kills) || 0) < minKills) return false;
+      if (weaponFilter && m.weapon !== weaponFilter) return false;
+      if (minRating > 0 && (Number(m.rating) || 0) < minRating) return false;
+      if (tagFilter && !(m.tags || []).includes(tagFilter)) return false;
+      if (clutchOnly && !m.clutch) return false;
+      if (q) {
+        const hay = [
+          clip.filename,
+          m.map_name,
+          m.weapon,
+          m.clutch,
+          m.social_title,
+          ...(m.tags || []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    $("gallery-count-label").textContent = `Showing ${filtered.length} of ${state.galleryClips.length} clip(s)`;
+
+    if (!filtered.length) {
+      grid.innerHTML =
+        '<div class="card empty-muted" style="grid-column: 1 / -1;">No clips match your current filters. Try clearing filters or browsing a folder above.</div>';
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((clip, i) => {
+        const m = clip.metadata || {};
+        const killLabel = formatKillsClient(m.kills);
+        const topBadges = [
+          killLabel ? `<span class="badge gold">${escapeHtml(killLabel)}</span>` : "",
+          m.clutch ? `<span class="badge crimson">${escapeHtml(m.clutch)}</span>` : "",
+        ].filter(Boolean);
+        const ratingPill = m.rating > 0 ? `<span class="clip-rating-pill">★ ${m.rating}/10</span>` : "";
+
+        const metaBadges = [
+          m.map_name && m.map_name !== "Unknown" ? `<span class="badge">${escapeHtml(m.map_name)}</span>` : "",
+          m.weapon ? `<span class="badge muted">${escapeHtml(m.weapon)}</span>` : "",
+          ...(m.tags || []).map((t) => `<span class="badge gold">${escapeHtml(t)}</span>`),
+          `<span class="badge muted">${clip.size_mb} MB</span>`,
+        ].filter(Boolean);
+
+        return `<article class="clip-card" data-gidx="${i}">
+          <div class="clip-thumb-wrap gc-play">
+            <img loading="lazy" src="${escapeHtml(clip.thumbnail_url)}" alt="${escapeHtml(clip.filename)}" onerror="this.style.opacity='0.15'" />
+            <div class="clip-thumb-top">
+              <div class="inline-badges">${topBadges.join("")}</div>
+              ${ratingPill}
+            </div>
+            <div class="clip-play-overlay">
+              <div class="clip-play-circle">▶</div>
+            </div>
+          </div>
+          <div class="clip-card-body">
+            <div class="clip-card-title">${escapeHtml(clip.filename)}</div>
+            <div class="inline-badges">${metaBadges.join("")}</div>
+            ${m.social_title ? `<div class="clip-social-preview">${escapeHtml(m.social_title)}</div>` : ""}
+            <div class="clip-card-actions">
+              <button type="button" class="btn btn-primary btn-sm gc-play">Play &amp; Trim</button>
+              <button type="button" class="btn btn-secondary btn-sm gc-reveal">Reveal</button>
+              <button type="button" class="btn btn-ghost btn-sm gc-copy">Copy Caption</button>
+            </div>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    grid.querySelectorAll(".clip-card").forEach((card) => {
+      const clip = filtered[Number(card.dataset.gidx)];
+      card.querySelectorAll(".gc-play").forEach((el) =>
+        el.addEventListener("click", () => openPlayerModal(clip))
+      );
+      card.querySelector(".gc-reveal").addEventListener("click", () => revealClip(clip.path));
+      card.querySelector(".gc-copy").addEventListener("click", () =>
+        copyText((clip.metadata && clip.metadata.social_title) || clip.filename, "TikTok/Shorts caption")
+      );
+    });
+  }
+
+  $("btn-refresh-gallery").addEventListener("click", loadGallery);
+  [
+    "gallery-search",
+    "gallery-filter-map",
+    "gallery-filter-kills",
+    "gallery-filter-weapon",
+    "gallery-filter-rating",
+    "gallery-filter-tag",
+    "gallery-filter-clutch",
+  ].forEach((id) => {
+    $(id).addEventListener("input", renderGallery);
+    $(id).addEventListener("change", renderGallery);
+  });
+
+  // --- Duplicate Clip Detector ---
+  $("btn-close-duplicates").addEventListener("click", () => {
+    $("duplicates-panel").classList.add("hidden");
+  });
+
+  $("btn-find-duplicates").addEventListener("click", async () => {
+    const customDir = $("gallery-folder-path").value.trim();
+    try {
+      const res = await api("/api/library/duplicates", {
+        method: "POST",
+        body: JSON.stringify({
+          folders: customDir ? [customDir] : [],
+          overlap_window_seconds: 90,
+        }),
+      });
+      const panel = $("duplicates-panel");
+      const list = $("duplicates-list");
+      panel.classList.remove("hidden");
+      $("duplicates-title").textContent = `Duplicate Detector — ${res.duplicate_groups_count} group(s) • Save up to ${res.total_reclaimable_mb} MB`;
+
+      if (!res.groups || !res.groups.length) {
+        list.innerHTML = `<div class="empty-muted">Scanned ${res.scanned_files} clip(s) — zero duplicates or NVIDIA/Medal overlaps found!</div>`;
+        showToast(`Scanned ${res.scanned_files} clips — no duplicates found.`, "success");
+        return;
+      }
+
+      list.innerHTML = res.groups
+        .map(
+          (g, gIdx) => `<div class="dup-group">
+            <div class="dup-group-head">
+              <strong>${escapeHtml(g.reason)}</strong>
+              <span class="badge gold">Reclaim ~${g.reclaimable_mb} MB</span>
+            </div>
+            ${g.clips
+              .map(
+                (c, cIdx) => `<div class="dup-row" data-path="${escapeHtml(c.path)}">
+                  <div>
+                    <div class="mono">${escapeHtml(c.filename)} ${cIdx === 0 ? '<span class="badge emerald">Suggested Keep</span>' : ""}</div>
+                    <div class="hint">${escapeHtml(c.recorder)} • ${c.size_mb} MB • ${escapeHtml(c.folder)}</div>
+                  </div>
+                  <div class="toolbar-inline">
+                    <button type="button" class="btn btn-secondary btn-sm dup-preview" data-g="${gIdx}" data-c="${cIdx}">Play</button>
+                    <button type="button" class="btn btn-danger btn-sm dup-delete" data-path="${escapeHtml(c.path)}">Delete</button>
+                  </div>
+                </div>`
+              )
+              .join("")}
+          </div>`
+        )
+        .join("");
+
+      list.querySelectorAll(".dup-preview").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const c = res.groups[Number(btn.dataset.g)].clips[Number(btn.dataset.c)];
+          openPlayerModal({
+            path: c.path,
+            filename: c.filename,
+            metadata: { map_name: c.map_name, kills: c.kills },
+            stream_url: `/api/media/stream?path=${encodeURIComponent(c.path)}`,
+          });
+        });
+      });
+
+      list.querySelectorAll(".dup-delete").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const targetPath = btn.dataset.path;
+          if (!window.confirm(`Permanently delete duplicate clip?\n\n${targetPath}`)) return;
+          try {
+            await api("/api/library/delete-clip", {
+              method: "POST",
+              body: JSON.stringify({ path: targetPath }),
+            });
+            btn.closest(".dup-row").remove();
+            showToast("Duplicate clip deleted.", "success");
+            loadGallery();
+          } catch (err) {
+            showToast(`Delete failed: ${err.message}`, "error");
+          }
+        });
+      });
+    } catch (err) {
+      showToast(`Duplicate scan failed: ${err.message}`, "error");
+    }
+  });
+
+  // --- In-App Video Preview & Lossless FFmpeg Trimmer Modal ---
+  const modalEl = $("player-modal");
+  const modalVideo = $("modal-video");
+
+  function updateTrimDurationBadge() {
+    const start = Math.max(0, Number($("trim-start").value) || 0);
+    const end = Math.max(0, Number($("trim-end").value) || 0);
+    const diff = end - start;
+    $("trim-duration-badge").textContent = diff > 0 ? `Trimmed Length: ${diff.toFixed(1)}s` : "Invalid range";
+  }
+
+  function openPlayerModal(clip) {
+    state.modalClip = clip;
+    const m = clip.metadata || {};
+    $("modal-clip-title").textContent = clip.filename || clip.path;
+    const badges = [
+      m.map_name && m.map_name !== "Unknown" ? `<span class="badge">${escapeHtml(m.map_name)}</span>` : "",
+      m.kills ? `<span class="badge gold">${escapeHtml(formatKillsClient(m.kills))}</span>` : "",
+      m.weapon ? `<span class="badge muted">${escapeHtml(m.weapon)}</span>` : "",
+      m.clutch ? `<span class="badge crimson">${escapeHtml(m.clutch)}</span>` : "",
+      m.rating > 0 ? `<span class="badge emerald">★ ${m.rating}/10</span>` : "",
+      ...(m.tags || []).map((t) => `<span class="badge gold">${escapeHtml(t)}</span>`),
+    ].filter(Boolean);
+    $("modal-clip-badges").innerHTML = badges.join("");
+    $("modal-social-title").value = m.social_title || `${clip.filename} #cs2 #counterstrike2`;
+    $("trim-start").value = "0";
+    $("trim-end").value = "15";
+    $("trim-replace-orig").checked = false;
+
+    modalVideo.src = clip.stream_url || `/api/media/stream?path=${encodeURIComponent(clip.path)}`;
+    modalVideo.load();
+    modalEl.classList.remove("hidden");
+  }
+
+  function closePlayerModal() {
+    modalVideo.pause();
+    modalVideo.removeAttribute("src");
+    modalVideo.load();
+    modalEl.classList.add("hidden");
+    state.modalClip = null;
+  }
+
+  modalVideo.addEventListener("loadedmetadata", () => {
+    if (Number.isFinite(modalVideo.duration) && modalVideo.duration > 0) {
+      $("trim-start").value = "0.0";
+      $("trim-end").value = modalVideo.duration.toFixed(1);
+      updateTrimDurationBadge();
+    }
+  });
+
+  $("trim-start").addEventListener("input", updateTrimDurationBadge);
+  $("trim-end").addEventListener("input", updateTrimDurationBadge);
+
+  $("btn-trim-set-start").addEventListener("click", () => {
+    $("trim-start").value = (modalVideo.currentTime || 0).toFixed(1);
+    updateTrimDurationBadge();
+  });
+  $("btn-trim-set-end").addEventListener("click", () => {
+    $("trim-end").value = (modalVideo.currentTime || 0).toFixed(1);
+    updateTrimDurationBadge();
+  });
+
+  $("btn-close-modal").addEventListener("click", closePlayerModal);
+  modalEl.addEventListener("click", (e) => {
+    if (e.target === modalEl) closePlayerModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modalEl.classList.contains("hidden")) closePlayerModal();
+  });
+
+  $("btn-modal-copy-title").addEventListener("click", () => {
+    copyText($("modal-social-title").value, "TikTok/Shorts caption");
+  });
+
+  $("btn-modal-reveal").addEventListener("click", () => {
+    if (state.modalClip) revealClip(state.modalClip.path);
+  });
+
+  $("btn-run-trim").addEventListener("click", async () => {
+    if (!state.modalClip) return;
+    const btn = $("btn-run-trim");
+    const startSec = Number($("trim-start").value) || 0;
+    const endSec = Number($("trim-end").value) || 0;
+    const replaceOrig = $("trim-replace-orig").checked;
+
+    btn.disabled = true;
+    btn.textContent = "Trimming…";
+    try {
+      const res = await api("/api/media/trim", {
+        method: "POST",
+        body: JSON.stringify({
+          path: state.modalClip.path,
+          start_sec: startSec,
+          end_sec: endSec,
+          replace_original: replaceOrig,
+        }),
+      });
+      showToast(`Trimmed cleanly → ${res.output_filename} (${res.size_mb} MB)`, "success");
+      if (state.galleryClips.length) loadGallery();
+    } catch (err) {
+      showToast(`Trim failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Trim Losslessly";
+    }
+  });
 
   // --- Bootstrap ---
   async function init() {

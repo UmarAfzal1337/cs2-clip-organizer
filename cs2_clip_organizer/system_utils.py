@@ -262,3 +262,180 @@ def detect_recorder_folders() -> dict[str, Any]:
         "nvidia": nvidia,
         "medal": medal,
     }
+
+
+def reveal_in_file_manager(file_path: Path) -> None:
+    """Open Windows Explorer / macOS Finder / Linux file manager with the clip selected."""
+    target = Path(file_path).expanduser()
+    if not target.exists():
+        raise FileNotFoundError(f"File not found: {target}")
+
+    system = platform.system()
+    if system == "Windows":
+        subprocess.Popen(["explorer", "/select,", str(target.resolve())])
+    elif system == "Darwin":
+        subprocess.Popen(["open", "-R", str(target.resolve())])
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent.resolve())])
+
+
+_TRAY_NOTIFIER: Any = None
+
+
+def register_tray_notifier(callback: Any) -> None:
+    """Register an active pystray notification callback when running in tray mode."""
+    global _TRAY_NOTIFIER
+    _TRAY_NOTIFIER = callback
+
+
+def send_desktop_notification(title: str, message: str) -> bool:
+    """Show a subtle, non-blocking native OS notification (Windows / Linux / macOS)."""
+    if _TRAY_NOTIFIER is not None:
+        try:
+            _TRAY_NOTIFIER(message, title)
+            return True
+        except Exception:
+            pass
+
+    system = platform.system()
+    try:
+        if system == "Windows":
+            safe_title = title.replace("'", "''")
+            safe_msg = message.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                "$n.Visible = $true; "
+                f"$n.ShowBalloonTip(4000, '{safe_title}', '{safe_msg}', [System.Windows.Forms.ToolTipIcon]::Info); "
+                "Start-Sleep -Milliseconds 4500; $n.Dispose()"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+                creationflags=creation_flags,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        if system == "Darwin":
+            safe_title = title.replace('"', '\\"')
+            safe_msg = message.replace('"', '\\"')
+            subprocess.Popen(
+                ["osascript", "-e", f'display notification "{safe_msg}" with title "{safe_title}"'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        # Linux desktop fallback
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            subprocess.Popen(
+                ["notify-send", title, message],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def check_for_updates(repo_dir: Path | None = None) -> dict[str, Any]:
+    """Check whether newer commits are available on the tracked Git remote branch."""
+    root = Path(repo_dir) if repo_dir else _repo_root()
+    if not (root / ".git").exists():
+        return {
+            "is_git_repo": False,
+            "update_available": False,
+            "behind_count": 0,
+            "current_commit": "",
+            "latest_commit": "",
+            "commits": [],
+            "message": "Installed from ZIP (no .git directory). Re-download the latest ZIP from GitHub to update.",
+        }
+
+    try:
+        subprocess.run(
+            ["git", "fetch", "--quiet"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        cur = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
+        ).strip()
+        upstream = subprocess.check_output(
+            ["git", "rev-parse", "--short", "@{u}"], cwd=str(root), text=True, stderr=subprocess.DEVNULL, timeout=10
+        ).strip()
+        behind_str = subprocess.check_output(
+            ["git", "rev-list", "--count", "HEAD..@{u}"], cwd=str(root), text=True, timeout=10
+        ).strip()
+        behind = int(behind_str or "0")
+
+        commits: list[str] = []
+        if behind > 0:
+            log_out = subprocess.check_output(
+                ["git", "log", "--oneline", "-n", "10", "HEAD..@{u}"],
+                cwd=str(root),
+                text=True,
+                timeout=10,
+            )
+            commits = [line.strip() for line in log_out.splitlines() if line.strip()]
+
+        return {
+            "is_git_repo": True,
+            "update_available": behind > 0,
+            "behind_count": behind,
+            "current_commit": cur,
+            "latest_commit": upstream,
+            "commits": commits,
+            "message": (
+                f"{behind} new update(s) available ({cur} → {upstream})."
+                if behind > 0
+                else f"You are up to date ({cur})."
+            ),
+        }
+    except Exception as exc:
+        return {
+            "is_git_repo": True,
+            "update_available": False,
+            "behind_count": 0,
+            "current_commit": "",
+            "latest_commit": "",
+            "commits": [],
+            "message": f"Could not check remote updates: {exc}",
+        }
+
+
+def apply_git_update(repo_dir: Path | None = None) -> dict[str, Any]:
+    """Pull fast-forward updates from origin using git pull --ff-only."""
+    root = Path(repo_dir) if repo_dir else _repo_root()
+    if not (root / ".git").exists():
+        raise RuntimeError("This copy was installed from a ZIP archive, not Git. Download the latest ZIP from GitHub.")
+
+    proc = subprocess.run(
+        ["git", "pull", "--ff-only"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"git pull failed: {err}")
+
+    cur = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
+    ).strip()
+    return {
+        "updated": True,
+        "current_commit": cur,
+        "output": (proc.stdout or "").strip(),
+        "message": f"Updated to {cur}! Restart CS2 Clip Organizer to load any backend changes.",
+    }
+

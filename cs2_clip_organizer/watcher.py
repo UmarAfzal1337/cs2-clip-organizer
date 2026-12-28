@@ -8,11 +8,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .clip_library import ClipLibraryIndex
 from .config import ConfigManager
 from .cs2_constants import VIDEO_EXTENSIONS
 from .file_organizer import FileOrganizer, extract_date_from_file
 from .gsi_tracker import GSITracker
 from .models import HistoryEntry, WatchFolderConfig
+from .system_utils import send_desktop_notification
 from .video_analyzer import VideoAnalyzer, probe_video_duration
 
 logger = logging.getLogger(__name__)
@@ -93,19 +95,39 @@ class ClipWatcherService:
         config_manager: ConfigManager,
         gsi_tracker: GSITracker,
         file_organizer: FileOrganizer,
+        library_index: ClipLibraryIndex | None = None,
         on_clip_processed: Callable[[HistoryEntry], None] | None = None,
     ) -> None:
         self.config_manager = config_manager
         self.gsi_tracker = gsi_tracker
         self.file_organizer = file_organizer
+        self.library_index = library_index
         self.on_clip_processed = on_clip_processed
 
         self._observer: Any = None
         self._lock = threading.Lock()
+        self._paused: bool = False
         self._active_folders: list[dict[str, str]] = []
         self._in_flight: set[str] = set()
         self._ignored_paths: dict[str, float] = {}  # resolved path -> expiry timestamp
         self._recent_events: list[dict[str, str]] = []
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    def set_paused(self, paused: bool) -> bool:
+        with self._lock:
+            self._paused = bool(paused)
+        self._log_event(
+            "Live clip watching paused." if self._paused else "Live clip watching resumed.",
+            level="warn" if self._paused else "info",
+        )
+        return self._paused
+
+    def toggle_pause(self) -> bool:
+        return self.set_paused(not self.paused)
 
     def mark_ignored(self, path: Path, ttl_seconds: float = 30.0) -> None:
         """Prevent re-processing files that this app itself just renamed or copied."""
@@ -199,6 +221,7 @@ class ClipWatcherService:
             return {
                 "watchdog_available": HAS_WATCHDOG,
                 "running": self._observer is not None,
+                "paused": self._paused,
                 "folders": list(self._active_folders),
                 "recent_events": list(self._recent_events[-15:]),
             }
@@ -216,7 +239,7 @@ class ClipWatcherService:
                 self._recent_events = self._recent_events[-50:]
 
     def _enqueue_clip(self, clip_path: Path, folder_cfg: WatchFolderConfig) -> None:
-        if not self.config_manager.config.auto_process_live_clips:
+        if self.paused or not self.config_manager.config.auto_process_live_clips:
             return
         if self._is_ignored(clip_path):
             return
@@ -287,17 +310,28 @@ class ClipWatcherService:
                 template=cfg.filename_template,
                 date_format=cfg.date_format,
                 folder_name=folder_cfg.name,
+                quarantine_zero_kill_clips=cfg.quarantine_zero_kill_clips,
+                quarantine_folder_name=cfg.quarantine_folder_name,
+                route_best_highlights=cfg.route_best_highlights,
+                best_highlights_min_rating=cfg.best_highlights_min_rating,
+                best_highlights_folder_name=cfg.best_highlights_folder_name,
             )
-            self.mark_ignored(Path(entry.dest_path))
+            dest_path = Path(entry.dest_path)
+            self.mark_ignored(dest_path)
+            if self.library_index is not None:
+                self.library_index.upsert(dest_path, metadata)
+
             action_verb = (
                 "Copied"
                 if effective_mode == "copy"
                 else ("Moved" if effective_mode == "move" else "Renamed")
             )
             self._log_event(
-                f"{action_verb} {clip_path.name} → {Path(entry.dest_path).name}",
+                f"{action_verb} {clip_path.name} → {dest_path.name}",
                 level="success",
             )
+            if cfg.desktop_notifications:
+                send_desktop_notification("CS2 Clip Organizer", f"{action_verb}: {dest_path.name}")
             if self.on_clip_processed:
                 self.on_clip_processed(entry)
         except Exception as exc:

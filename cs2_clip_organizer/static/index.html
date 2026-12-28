@@ -126,6 +126,9 @@
           <span class="dot"></span>
           <span id="gsi-pill-text">Waiting for CS2 GSI</span>
         </div>
+        <button id="btn-check-updates" class="btn btn-ghost btn-sm" title="Check GitHub for newer commits">
+          Check Updates
+        </button>
         <button id="btn-simulate-gsi" class="btn btn-secondary" title="Inject a simulated Mirage 4K AK47 1v2 Clutch into live GSI">
           Simulate 4K Clutch
         </button>
@@ -139,6 +142,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="live">Live GSI Monitor</button>
       <button class="tab" data-tab="batch">Batch Backlog Organizer</button>
+      <button class="tab" data-tab="gallery">Clip Gallery</button>
       <button class="tab" data-tab="history">History &amp; Undo</button>
       <button class="tab" data-tab="settings">Settings &amp; Folders</button>
     </nav>
@@ -179,6 +183,7 @@
             <div class="card-header">
               <h2>Watched Clip Folders</h2>
               <div class="toolbar-inline">
+                <button id="btn-pause-watcher" type="button" class="btn btn-ghost btn-sm">Pause Watching</button>
                 <button id="btn-toggle-live-custom" type="button" class="btn btn-secondary btn-sm">+ Add Custom Folder</button>
                 <span id="watcher-badge" class="badge">Checking…</span>
               </div>
@@ -430,23 +435,112 @@
                   <th style="width:36px">Use</th>
                   <th>Original Clip</th>
                   <th>Map</th>
-                  <th style="width:76px">Kills</th>
+                  <th style="width:72px">Kills</th>
                   <th>Weapon</th>
                   <th>Clutch</th>
-                  <th style="width:120px">Date</th>
+                  <th style="width:82px">Rating</th>
+                  <th style="width:116px">Date</th>
                   <th>Source</th>
                   <th>Proposed Filename</th>
+                  <th style="width:136px">Actions</th>
                 </tr>
               </thead>
               <tbody id="batch-tbody">
-                <tr><td colspan="9" class="empty-muted">Choose a folder and click <strong>Scan Folder</strong> to begin.</td></tr>
+                <tr><td colspan="11" class="empty-muted">Choose a folder and click <strong>Scan Folder</strong> to begin.</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
-      <!-- TAB 3: HISTORY & UNDO -->
+      <!-- TAB 3: VISUAL CLIP GALLERY -->
+      <section id="tab-gallery" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Visual Clip Gallery &amp; Library</h2>
+            <div class="toolbar-inline">
+              <button id="btn-find-duplicates" type="button" class="btn btn-secondary btn-sm">Find Duplicates</button>
+              <button id="btn-refresh-gallery" type="button" class="btn btn-primary btn-sm">Refresh Gallery</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field span-4">
+              <label for="gallery-folder-path">Folder to Browse (leave blank to show all configured folders)</label>
+              <div class="input-with-btn">
+                <input id="gallery-folder-path" type="text" placeholder="All configured live &amp; organized folders" />
+                <button id="btn-browse-gallery" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label for="gallery-search">Search Filename / Title / Tags</label>
+              <input id="gallery-search" type="text" placeholder="Mirage, AWP, NoScope…" />
+            </div>
+
+            <div class="field span-1-of-5">
+              <label for="gallery-filter-map">Map</label>
+              <select id="gallery-filter-map"><option value="">All Maps</option></select>
+            </div>
+            <div class="field span-1-of-5">
+              <label for="gallery-filter-kills">Min Kills</label>
+              <select id="gallery-filter-kills">
+                <option value="0">Any Kills</option>
+                <option value="2">2K+</option>
+                <option value="3">3K+</option>
+                <option value="4">4K+</option>
+                <option value="5">Ace (5K)</option>
+              </select>
+            </div>
+            <div class="field span-1-of-5">
+              <label for="gallery-filter-weapon">Weapon</label>
+              <select id="gallery-filter-weapon"><option value="">All Weapons</option></select>
+            </div>
+            <div class="field span-1-of-5">
+              <label for="gallery-filter-rating">Min Rating</label>
+              <select id="gallery-filter-rating">
+                <option value="0">Any Rating</option>
+                <option value="7">7+ / 10</option>
+                <option value="8">8+ / 10 (Best)</option>
+                <option value="9">9+ / 10 (Insane)</option>
+              </select>
+            </div>
+            <div class="field span-1-of-5">
+              <label for="gallery-filter-tag">Special Tag</label>
+              <select id="gallery-filter-tag"><option value="">All Tags</option></select>
+            </div>
+          </div>
+
+          <div class="toolbar-row" style="margin-top: 12px;">
+            <label class="checkbox-inline">
+              <input id="gallery-filter-clutch" type="checkbox" />
+              Clutch clips only
+            </label>
+            <div class="spacer"></div>
+            <span id="gallery-count-label" class="hint">Click Refresh Gallery to load clips</span>
+          </div>
+        </div>
+
+        <!-- Duplicate Detector Results Panel -->
+        <div id="duplicates-panel" class="card hidden">
+          <div class="card-header">
+            <h2 id="duplicates-title">Duplicate Clips Found</h2>
+            <button id="btn-close-duplicates" type="button" class="btn btn-ghost btn-sm">Hide</button>
+          </div>
+          <p class="card-desc">
+            Detects exact duplicate files and cross-recorder overlaps (e.g. NVIDIA Instant Replay + Medal TV saving the same round within 90s).
+          </p>
+          <div id="duplicates-list" class="dup-groups"></div>
+        </div>
+
+        <!-- Thumbnail Card Grid -->
+        <div id="gallery-grid" class="gallery-grid">
+          <div class="card empty-muted" style="grid-column: 1 / -1;">
+            Open this tab or click <strong>Refresh Gallery</strong> to browse your CS2 clips with thumbnails, ratings, and instant playback.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: HISTORY & UNDO -->
       <section id="tab-history" class="tab-panel">
         <div class="card">
           <div class="card-header">
@@ -476,13 +570,13 @@
         </div>
       </section>
 
-      <!-- TAB 4: SETTINGS & FOLDERS -->
+      <!-- TAB 5: SETTINGS & FOLDERS -->
       <section id="tab-settings" class="tab-panel">
         <div class="two-col">
           <!-- Naming & General -->
           <div class="card">
             <div class="card-header">
-              <h2>Filename Format &amp; Live Tracking</h2>
+              <h2>Filename Format &amp; Smart Routing</h2>
             </div>
 
             <div class="field">
@@ -496,6 +590,8 @@
                 <span class="token-chip" data-token="{clutch}">{clutch}</span>
                 <span class="token-chip" data-token="{hs}">{hs}</span>
                 <span class="token-chip" data-token="{round}">{round}</span>
+                <span class="token-chip" data-token="{rating}">{rating}</span>
+                <span class="token-chip" data-token="{tags}">{tags}</span>
               </div>
               <div class="preview-box">
                 Preview: <code id="template-preview">2026-12-25_Mirage_4K_AK47_1v2Clutch.mp4</code>
@@ -516,19 +612,54 @@
             <div class="stack-checks">
               <label class="checkbox-inline">
                 <input id="cfg-auto-live" type="checkbox" checked />
-                Automatically rename/copy new clips while CS2 GSI is running
+                Automatically rename/move new clips while CS2 GSI is running
+              </label>
+              <label class="checkbox-inline">
+                <input id="cfg-desktop-notif" type="checkbox" checked />
+                Show subtle Windows toast notification when a live clip is saved
               </label>
               <label class="checkbox-inline">
                 <input id="cfg-fallback-ai" type="checkbox" />
                 If a new clip has no live GSI data (e.g. demo recording), run Video Analyzer automatically
               </label>
             </div>
+
+            <div class="divider"></div>
+
+            <!-- Smart Highlight Routing: 0-Kill Quarantine + Best Highlights -->
+            <div class="stack-checks" style="margin-top: 0;">
+              <label class="checkbox-inline">
+                <input id="cfg-quarantine-0k" type="checkbox" />
+                <strong>0-Kill Quarantine:</strong> Route 0-kill accidental clips into a separate subfolder
+              </label>
+              <div class="form-grid">
+                <div class="field span-6">
+                  <label for="cfg-quarantine-folder">Quarantine Subfolder Name</label>
+                  <input id="cfg-quarantine-folder" type="text" value="_0K_Review" />
+                </div>
+              </div>
+
+              <label class="checkbox-inline" style="margin-top: 4px;">
+                <input id="cfg-route-best" type="checkbox" />
+                <strong>Best Highlights Folder:</strong> Route high-rated clips into a showcase subfolder
+              </label>
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label for="cfg-best-min-rating">Min Rating (1–10)</label>
+                  <input id="cfg-best-min-rating" type="number" min="1" max="10" value="8" />
+                </div>
+                <div class="field span-4">
+                  <label for="cfg-best-folder">Best Highlights Subfolder</label>
+                  <input id="cfg-best-folder" type="text" value="Best_Highlights" />
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- Gemini AI & CS2 GSI Setup -->
+          <!-- Gemini AI, CS2 GSI & App Updates -->
           <div class="card">
             <div class="card-header">
-              <h2>Gemini Vision AI &amp; CS2 GSI Setup</h2>
+              <h2>Gemini Vision AI, CS2 GSI &amp; Updates</h2>
             </div>
 
             <div class="field">
@@ -538,8 +669,7 @@
                 <button id="btn-toggle-key" type="button" class="btn btn-ghost btn-sm">Show</button>
               </div>
               <small class="hint">
-                Used for high-accuracy Map, Kill Count, Weapon, and Clutch detection on backlog clips.
-                Leave blank to run 100% offline with OpenCV.
+                Detects Map, Kills, Weapon, Clutch, 1–10 Rating, Special Tags (NoScope, Wallbang, Flick…), and TikTok/Shorts titles.
               </small>
             </div>
 
@@ -568,6 +698,19 @@
                 <a href="/api/gsi/cfg" class="btn btn-secondary btn-sm">Download .cfg File</a>
               </div>
             </div>
+
+            <div class="divider"></div>
+
+            <div class="field">
+              <label>App Updates &amp; Windows System Tray</label>
+              <p id="update-status-text" class="hint">
+                Tip: Launch <code>start_tray.vbs</code> or <code>start_tray.bat</code> to run silently in your Windows System Tray while playing CS2.
+              </p>
+              <div class="toolbar-inline" style="margin-top: 8px;">
+                <button id="btn-check-updates-settings" type="button" class="btn btn-secondary btn-sm">Check for Updates</button>
+                <button id="btn-apply-update" type="button" class="btn btn-success btn-sm hidden">Install Update Now</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -581,8 +724,8 @@
             </div>
           </div>
           <p class="card-desc">
-            Configure each recorder independently — e.g., <strong>Rename in place</strong> for NVIDIA Instant Replay and
-            <strong>Copy to organized folder</strong> for Medal TV.
+            Configure each recorder independently — e.g., <strong>Cut / Move</strong> to an organized folder,
+            <strong>Rename in place</strong>, or <strong>Copy</strong>.
           </p>
           <div id="settings-folders-container" class="folders-editor"></div>
           <div class="toolbar-row" style="margin-top: 16px;">
@@ -592,6 +735,64 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- In-App Video Preview & Lossless FFmpeg Trimmer Modal -->
+  <div id="player-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-clip-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-clip-title">Clip Preview</h3>
+          <div id="modal-clip-badges" class="inline-badges" style="margin-top: 4px;"></div>
+        </div>
+        <button id="btn-close-modal" type="button" class="btn btn-ghost btn-sm">✕ Close</button>
+      </div>
+
+      <div class="modal-video-wrap">
+        <video id="modal-video" controls preload="metadata"></video>
+      </div>
+
+      <!-- Social Title Copy Bar -->
+      <div class="modal-section">
+        <label class="modal-label">TikTok / YouTube Shorts Caption</label>
+        <div class="input-with-btn">
+          <input id="modal-social-title" type="text" readonly />
+          <button id="btn-modal-copy-title" type="button" class="btn btn-secondary btn-sm">Copy Caption</button>
+          <button id="btn-modal-reveal" type="button" class="btn btn-secondary btn-sm">Reveal in Explorer</button>
+        </div>
+      </div>
+
+      <!-- Instant Lossless Trimmer -->
+      <div class="modal-section">
+        <div class="modal-section-top">
+          <label class="modal-label">Instant Lossless Clip Trimmer (FFmpeg Stream Copy — Zero Quality Loss)</label>
+          <span id="trim-duration-badge" class="badge gold">Duration: —</span>
+        </div>
+        <div class="trim-controls">
+          <div class="field">
+            <label for="trim-start">Start (sec)</label>
+            <div class="input-with-btn">
+              <input id="trim-start" type="number" step="0.1" min="0" value="0" />
+              <button id="btn-trim-set-start" type="button" class="btn btn-ghost btn-sm" title="Use current video playback position">Now</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="trim-end">End (sec)</label>
+            <div class="input-with-btn">
+              <input id="trim-end" type="number" step="0.1" min="0.5" value="15" />
+              <button id="btn-trim-set-end" type="button" class="btn btn-ghost btn-sm" title="Use current video playback position">Now</button>
+            </div>
+          </div>
+          <div class="field" style="justify-content: flex-end;">
+            <label class="checkbox-inline" style="margin-bottom: 6px;">
+              <input id="trim-replace-orig" type="checkbox" />
+              Replace original file
+            </label>
+            <button id="btn-run-trim" type="button" class="btn btn-primary">Trim Losslessly</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <datalist id="cs2-maps-list"></datalist>

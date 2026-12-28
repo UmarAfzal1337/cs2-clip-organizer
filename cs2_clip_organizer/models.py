@@ -41,6 +41,12 @@ class AppConfig(BaseModel):
     live_output_dir: str = ""
     live_output_mode: FolderMode = "move"
     live_group_by_map: bool = False
+    desktop_notifications: bool = True
+    quarantine_zero_kill_clips: bool = False
+    quarantine_folder_name: str = "_0K_Review"
+    route_best_highlights: bool = False
+    best_highlights_min_rating: int = 8
+    best_highlights_folder_name: str = "Best_Highlights"
     analyzer_engine: AnalyzerEngine = "auto"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-helium"
@@ -71,6 +77,9 @@ class ClipMetadata(BaseModel):
     date: str = ""
     clutch: str = ""  # e.g. "1v3Clutch", "Clutch", or ""
     round_num: int | None = None
+    rating: int = 0  # 1-10 highlight score (0 = unrated)
+    tags: list[str] = Field(default_factory=list)  # e.g. ["NoScope", "Wallbang", "Flick"]
+    social_title: str = ""  # Ready-to-post TikTok/Shorts title & hashtags
     source: Literal["gsi", "gemini", "offline", "manual"] = "manual"
     confidence: float = 1.0
     notes: str = ""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import re
 import threading
 import time
@@ -10,12 +11,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .clip_library import KNOWN_SPECIAL_TAGS, ClipLibraryIndex
 from .config import ConfigManager
 from .cs2_constants import KNOWN_MAPS_LIST, KNOWN_WEAPONS_LIST, VIDEO_EXTENSIONS
 from .file_organizer import (
@@ -31,6 +34,12 @@ from .gsi_cfg import (
     render_gsi_cfg,
 )
 from .gsi_tracker import GSITracker
+from .media_utils import (
+    find_duplicate_clips,
+    find_ffmpeg_executable,
+    get_or_create_thumbnail,
+    trim_video_lossless,
+)
 from .models import (
     AnalyzerEngine,
     AppConfig,
@@ -42,7 +51,13 @@ from .models import (
     ScannedClip,
     SpeedPreset,
 )
-from .system_utils import detect_recorder_folders, open_folder_dialog
+from .system_utils import (
+    apply_git_update,
+    check_for_updates,
+    detect_recorder_folders,
+    open_folder_dialog,
+    reveal_in_file_manager,
+)
 from .video_analyzer import (
     HAS_GENAI,
     HAS_OPENCV,
@@ -91,6 +106,15 @@ class AnalyzeRequest(BaseModel):
     group_by_map: bool = False
 
 
+class ReanalyzeOneRequest(BaseModel):
+    source_path: str
+    engine: AnalyzerEngine = "auto"
+    speed_preset: SpeedPreset = "thorough"
+    mode: FolderMode = "rename"
+    output_dir: str = ""
+    group_by_map: bool = False
+
+
 class ApplyItem(BaseModel):
     source_path: str
     metadata: ClipMetadata
@@ -121,15 +145,39 @@ class SimulateGsiRequest(BaseModel):
     clutch_1v: int = Field(default=2, ge=0, le=5)
 
 
+class LibraryListRequest(BaseModel):
+    folder_path: str = ""
+    recursive: bool = True
+
+
+class MediaPathRequest(BaseModel):
+    path: str
+
+
+class TrimClipRequest(BaseModel):
+    path: str
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    replace_original: bool = False
+
+
+class DuplicatesRequest(BaseModel):
+    folders: list[str] = Field(default_factory=list)
+    overlap_window_seconds: float = Field(default=90.0, ge=5.0, le=600.0)
+
+
 def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> FastAPI:
     """Factory that creates a fully wired FastAPI instance (easy to test with isolated data_dir)."""
     config_manager = ConfigManager(data_dir=data_dir)
     gsi_tracker = GSITracker(expected_token=config_manager.config.gsi_token)
     file_organizer = FileOrganizer(data_dir=config_manager.data_dir)
+    library_index = ClipLibraryIndex(data_dir=config_manager.data_dir)
+    thumb_cache_dir = config_manager.data_dir / "thumbs"
     watcher = ClipWatcherService(
         config_manager=config_manager,
         gsi_tracker=gsi_tracker,
         file_organizer=file_organizer,
+        library_index=library_index,
     )
 
     analysis_cache = AnalysisCache(data_dir=config_manager.data_dir)
@@ -147,13 +195,36 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
         finally:
             watcher.stop()
 
-    app = FastAPI(title="CS2 Clip Organizer", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="CS2 Clip Organizer", version="1.2.0", lifespan=lifespan)
 
     # Store references on app.state for tests/inspection
     app.state.config_manager = config_manager
     app.state.gsi_tracker = gsi_tracker
     app.state.file_organizer = file_organizer
+    app.state.library_index = library_index
     app.state.watcher = watcher
+
+    def _collect_library_folders(explicit_folder: str = "") -> list[Path]:
+        if explicit_folder.strip():
+            return [Path(explicit_folder).expanduser()]
+        cfg = config_manager.config
+        raw_paths: list[str] = []
+        if cfg.live_output_dir.strip():
+            raw_paths.append(cfg.live_output_dir.strip())
+        for f in cfg.watch_folders:
+            if f.output_dir.strip():
+                raw_paths.append(f.output_dir.strip())
+            if f.path.strip():
+                raw_paths.append(f.path.strip())
+        deduped: list[Path] = []
+        seen: set[str] = set()
+        for raw in raw_paths:
+            p = Path(raw).expanduser()
+            key = str(p)
+            if key not in seen and p.exists() and p.is_dir():
+                seen.add(key)
+                deduped.append(p)
+        return deduped
 
     # --- CS2 Game State Integration endpoint ---
 
@@ -275,13 +346,31 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                 "opencv": HAS_OPENCV,
                 "gemini_sdk": HAS_GENAI,
                 "gemini_configured": bool(cfg.gemini_api_key),
+                "ffmpeg": bool(find_ffmpeg_executable()),
                 "detected_cs2_cfg_dirs": [str(p) for p in detect_cs2_cfg_directories()],
             },
             "constants": {
                 "maps": KNOWN_MAPS_LIST,
                 "weapons": KNOWN_WEAPONS_LIST,
+                "special_tags": KNOWN_SPECIAL_TAGS,
             },
         }
+
+    @app.post("/api/watcher/toggle-pause")
+    def toggle_watcher_pause() -> dict[str, Any]:
+        paused = watcher.toggle_pause()
+        return {"paused": paused, "watcher": watcher.get_status()}
+
+    @app.get("/api/system/check-update")
+    def api_check_update() -> dict[str, Any]:
+        return check_for_updates()
+
+    @app.post("/api/system/apply-update")
+    def api_apply_update() -> dict[str, Any]:
+        try:
+            return apply_git_update()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/config")
     def get_config() -> dict[str, Any]:
@@ -593,6 +682,58 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                 job.current_file = "Stopping…"
             return job.model_dump()
 
+    @app.post("/api/batch/reanalyze-one")
+    def reanalyze_single_clip(req: ReanalyzeOneRequest) -> dict[str, Any]:
+        """Re-analyze a single clip (defaults to Max Accuracy / thorough preset, bypassing cache)."""
+        fpath = Path(req.source_path)
+        if not fpath.exists():
+            raise HTTPException(status_code=404, detail=f"Clip not found: {fpath}")
+
+        cfg = config_manager.config
+        analyzer = VideoAnalyzer(
+            gemini_api_key=cfg.gemini_api_key,
+            gemini_model=cfg.gemini_model,
+            player_name=cfg.player_name,
+            date_format=cfg.date_format,
+        )
+        try:
+            duration = probe_video_duration(fpath)
+            meta = analyzer.analyze(fpath, engine=req.engine, speed_preset=req.speed_preset)
+            cache_model = cfg.gemini_model if req.engine != "offline" else "offline"
+            analysis_cache.put(
+                video_path=fpath,
+                engine=req.engine,
+                speed_preset=req.speed_preset,
+                model_id=cache_model,
+                metadata=meta,
+            )
+            dest = compute_destination_path(
+                source_path=fpath,
+                metadata=meta,
+                mode=req.mode,
+                output_dir=req.output_dir,
+                group_by_map=req.group_by_map,
+                template=cfg.filename_template,
+                date_format=cfg.date_format,
+                quarantine_zero_kill_clips=cfg.quarantine_zero_kill_clips,
+                quarantine_folder_name=cfg.quarantine_folder_name,
+                route_best_highlights=cfg.route_best_highlights,
+                best_highlights_min_rating=cfg.best_highlights_min_rating,
+                best_highlights_folder_name=cfg.best_highlights_folder_name,
+            )
+            proposal = BatchClipProposal(
+                source_path=str(fpath),
+                original_filename=fpath.name,
+                duration_sec=duration,
+                metadata=meta,
+                proposed_filename=dest.name,
+                proposed_dest_path=str(dest),
+                selected=True,
+            )
+            return proposal.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Re-analysis failed: {exc}") from exc
+
     @app.post("/api/batch/apply")
     def apply_batch_renames(req: ApplyRequest) -> dict[str, Any]:
         cfg = config_manager.config
@@ -611,8 +752,15 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                     template=cfg.filename_template,
                     date_format=cfg.date_format,
                     folder_name=item.folder_name,
+                    quarantine_zero_kill_clips=cfg.quarantine_zero_kill_clips,
+                    quarantine_folder_name=cfg.quarantine_folder_name,
+                    route_best_highlights=cfg.route_best_highlights,
+                    best_highlights_min_rating=cfg.best_highlights_min_rating,
+                    best_highlights_folder_name=cfg.best_highlights_folder_name,
                 )
-                watcher.mark_ignored(Path(entry.dest_path))
+                dest_path = Path(entry.dest_path)
+                watcher.mark_ignored(dest_path)
+                library_index.upsert(dest_path, item.metadata)
                 applied.append(entry.model_dump())
             except Exception as exc:
                 errors.append({"source_path": item.source_path, "error": str(exc)})
@@ -657,8 +805,15 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
                             template=cfg.filename_template,
                             date_format=cfg.date_format,
                             folder_name=item.folder_name,
+                            quarantine_zero_kill_clips=cfg.quarantine_zero_kill_clips,
+                            quarantine_folder_name=cfg.quarantine_folder_name,
+                            route_best_highlights=cfg.route_best_highlights,
+                            best_highlights_min_rating=cfg.best_highlights_min_rating,
+                            best_highlights_folder_name=cfg.best_highlights_folder_name,
                         )
-                        watcher.mark_ignored(Path(entry.dest_path))
+                        dest_path = Path(entry.dest_path)
+                        watcher.mark_ignored(dest_path)
+                        library_index.upsert(dest_path, item.metadata)
                         with jobs_lock:
                             job.applied_count += 1
                             job.applied_source_paths.append(item.source_path)
@@ -683,6 +838,185 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
             if not job:
                 raise HTTPException(status_code=404, detail="Apply transfer job not found")
             return job.model_dump()
+
+    # --- Visual Clip Gallery, Media Streaming, Lossless Trimmer & Duplicate Detector ---
+
+    @app.post("/api/library/list")
+    def list_library_clips(req: LibraryListRequest) -> dict[str, Any]:
+        folders = _collect_library_folders(req.folder_path)
+        seen: set[str] = set()
+        items: list[tuple[float, dict[str, Any]]] = []
+
+        for folder in folders:
+            if not folder.exists() or not folder.is_dir():
+                continue
+            iterator = folder.rglob("*") if req.recursive else folder.iterdir()
+            for entry in iterator:
+                if not entry.is_file() or entry.suffix.lower() not in VIDEO_EXTENSIONS:
+                    continue
+                try:
+                    resolved = str(entry.resolve())
+                    if resolved in seen:
+                        continue
+                    seen.add(resolved)
+                    st = entry.stat()
+                except OSError:
+                    continue
+
+                meta = library_index.resolve_metadata(entry)
+                encoded = quote(resolved, safe="")
+                items.append(
+                    (
+                        st.st_mtime,
+                        {
+                            "path": resolved,
+                            "filename": entry.name,
+                            "folder": str(entry.parent),
+                            "size_mb": round(st.st_size / (1024 * 1024), 2),
+                            "mtime": st.st_mtime,
+                            "metadata": meta.model_dump(),
+                            "thumbnail_url": f"/api/media/thumbnail?path={encoded}",
+                            "stream_url": f"/api/media/stream?path={encoded}",
+                        },
+                    )
+                )
+
+        items.sort(key=lambda pair: pair[0], reverse=True)
+        clips = [item for _mtime, item in items]
+        return {
+            "folders": [str(f) for f in folders],
+            "count": len(clips),
+            "clips": clips,
+        }
+
+    @app.get("/api/media/thumbnail")
+    def get_clip_thumbnail(path: str = Query(...)) -> FileResponse:
+        target = Path(path).expanduser()
+        if not target.exists() or target.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Video clip not found")
+        thumb = get_or_create_thumbnail(target, thumb_cache_dir)
+        if not thumb or not thumb.exists():
+            raise HTTPException(status_code=404, detail="Could not generate thumbnail")
+        return FileResponse(
+            thumb,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/api/media/stream")
+    def stream_clip_video(request: Request, path: str = Query(...)) -> StreamingResponse:
+        target = Path(path).expanduser()
+        if not target.exists() or not target.is_file() or target.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Video clip not found")
+
+        file_size = target.stat().st_size
+        media_type = mimetypes.guess_type(str(target))[0] or "video/mp4"
+        range_header = request.headers.get("range")
+
+        start = 0
+        end = file_size - 1
+        status_code = 200
+
+        if range_header:
+            m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), file_size - 1)
+                if start >= file_size or start > end:
+                    raise HTTPException(status_code=416, detail="Requested range not satisfiable")
+                status_code = 206
+
+        content_length = end - start + 1
+
+        def _iter_chunks():
+            chunk_size = 1024 * 256
+            with target.open("rb") as f:
+                f.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    data = f.read(min(chunk_size, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+        }
+        if status_code == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+        return StreamingResponse(
+            _iter_chunks(),
+            status_code=status_code,
+            media_type=media_type,
+            headers=headers,
+        )
+
+    @app.post("/api/media/reveal")
+    def api_reveal_clip(req: MediaPathRequest) -> dict[str, str]:
+        try:
+            reveal_in_file_manager(Path(req.path))
+            return {"status": "opened", "path": req.path}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not open file manager: {exc}") from exc
+
+    @app.post("/api/media/trim")
+    def api_trim_clip(req: TrimClipRequest) -> dict[str, Any]:
+        src = Path(req.path)
+        try:
+            out_path = trim_video_lossless(
+                video_path=src,
+                start_sec=req.start_sec,
+                end_sec=req.end_sec,
+                replace_original=req.replace_original,
+            )
+            watcher.mark_ignored(out_path)
+            # Carry metadata over to the trimmed clip in the Clip Library
+            meta = library_index.resolve_metadata(src)
+            library_index.upsert(out_path, meta)
+            return {
+                "status": "trimmed",
+                "output_path": str(out_path),
+                "output_filename": out_path.name,
+                "size_mb": round(out_path.stat().st_size / (1024 * 1024), 2),
+                "replaced_original": req.replace_original,
+            }
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/api/library/duplicates")
+    def api_find_duplicates(req: DuplicatesRequest) -> dict[str, Any]:
+        if req.folders:
+            folders = [Path(f).expanduser() for f in req.folders if f.strip()]
+        else:
+            folders = _collect_library_folders()
+        return find_duplicate_clips(
+            folders=folders,
+            library_index=library_index,
+            overlap_window_seconds=req.overlap_window_seconds,
+        )
+
+    @app.post("/api/library/delete-clip")
+    def api_delete_clip(req: MediaPathRequest) -> dict[str, str]:
+        target = Path(req.path).expanduser()
+        if not target.exists() or not target.is_file() or target.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Video clip not found")
+        try:
+            target.unlink()
+            library_index.remove(target)
+            return {"status": "deleted", "path": str(target)}
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed deleting clip: {exc}") from exc
 
     # --- History & Undo ---
 

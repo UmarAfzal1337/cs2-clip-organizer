@@ -11,6 +11,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .clip_library import (
+    KNOWN_SPECIAL_TAGS,
+    build_default_social_title,
+    normalize_special_tags,
+)
 from .cs2_constants import (
     KNOWN_MAPS_LIST,
     MAP_DISPLAY_NAMES,
@@ -717,8 +722,9 @@ class VideoAnalyzer:
         )
         known_maps = ", ".join(KNOWN_MAPS_LIST)
 
+        known_tags = ", ".join(KNOWN_SPECIAL_TAGS)
         prompt = (
-            "You are an expert Counter-Strike 2 (CS2) video analyst.\n"
+            "You are an expert Counter-Strike 2 (CS2) video analyst and viral gaming content editor.\n"
             "Analyze these chronological frames/HUD strips extracted from a single CS2 gameplay clip.\n"
             f"{player_hint}"
             "Determine:\n"
@@ -730,8 +736,11 @@ class VideoAnalyzer:
             "4. weapon: Primary weapon used for the POV player's kills (short clean name like AK47, M4A1S, M4A4, AWP, Deagle, USPS, Glock, Scout, MP9, MAC10, Galil, FAMAS, Knife). Empty string if 0 kills.\n"
             "5. weapons: List of all distinct weapons the POV player got kills with.\n"
             "6. clutch: Look at the top-center alive-player HUD. If the POV player was the LAST alive player on their team against 1 to 5 enemies and won the clutch (or killed the remaining enemies), return '1v1Clutch', '1v2Clutch', '1v3Clutch', '1v4Clutch', or '1v5Clutch'. Otherwise return empty string ''.\n"
-            "7. confidence: Float between 0.0 and 1.0.\n"
-            "8. notes: One concise sentence summarizing the highlight.\n\n"
+            f"7. tags: Array of applicable special CS2 highlight tags spotted in the killfeed icons or gameplay (choose from: {known_tags}). Return [] if none apply.\n"
+            "8. rating: Integer 1 to 10 rating how clip-worthy/exciting this highlight is for TikTok/YouTube Shorts (1-3 = routine/0K, 4-6 = solid 2K/3K, 7-8 = great 3K-4K or clean clutch, 9-10 = insane Ace/1v3+ clutch/noscope/collateral).\n"
+            "9. social_title: One punchy, ready-to-post TikTok / YouTube Shorts caption with 3-5 relevant hashtags (e.g. 'Insane 1v3 AWP Clutch on Mirage 🤯 #cs2 #counterstrike2 #mirage #awp').\n"
+            "10. confidence: Float between 0.0 and 1.0.\n"
+            "11. notes: One concise sentence summarizing the highlight.\n\n"
             "Respond ONLY with a valid JSON object matching those keys."
         )
 
@@ -826,7 +835,11 @@ def parse_gemini_clip_response(raw_text: str, clip_date: str) -> ClipMetadata:
     norm_weapons = [normalize_weapon_name(w) for w in raw_weapons if normalize_weapon_name(w)]
     primary_weapon = normalize_weapon_name(data.get("weapon")) or (norm_weapons[0] if norm_weapons else "")
 
-    return ClipMetadata(
+    raw_rating = int(data.get("rating") or 0)
+    clamped_rating = max(0, min(10, raw_rating))
+    tags = normalize_special_tags(data.get("tags") if isinstance(data.get("tags"), list) else [])
+
+    meta = ClipMetadata(
         map_name=normalize_map_name(data.get("map_name")),
         kills=max(0, int(data.get("kills") or 0)),
         headshots=max(0, int(data.get("headshots") or 0)),
@@ -834,7 +847,13 @@ def parse_gemini_clip_response(raw_text: str, clip_date: str) -> ClipMetadata:
         weapons=norm_weapons or ([primary_weapon] if primary_weapon else []),
         date=clip_date,
         clutch=format_clutch_label(data.get("clutch")),
+        rating=clamped_rating,
+        tags=tags,
+        social_title=str(data.get("social_title") or "").strip(),
         source="gemini",
         confidence=max(0.0, min(1.0, float(data.get("confidence", 0.85)))),
         notes=str(data.get("notes") or "Analyzed with Gemini Vision"),
     )
+    if not meta.social_title:
+        meta.social_title = build_default_social_title(meta)
+    return meta
