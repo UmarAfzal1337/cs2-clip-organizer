@@ -77,6 +77,33 @@
     return `${rendered || "CS2Clip"}${ext}`;
   }
 
+  // --- Theme Switcher ---
+  const THEME_STORAGE_KEY = "cs2_organizer_theme";
+  const VALID_THEMES = new Set(["tactical-gold", "fade-doppler", "ct-vs-t", "printstream"]);
+
+  function applyTheme(themeId) {
+    const chosen = VALID_THEMES.has(themeId) ? themeId : "tactical-gold";
+    document.documentElement.setAttribute("data-theme", chosen);
+    document.querySelectorAll(".theme-chip").forEach((chip) => {
+      chip.classList.toggle("active", chip.dataset.themeChoice === chosen);
+    });
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, chosen);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  document.querySelectorAll(".theme-chip").forEach((chip) => {
+    chip.addEventListener("click", () => applyTheme(chip.dataset.themeChoice));
+  });
+
+  try {
+    applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || "tactical-gold");
+  } catch {
+    applyTheme("tactical-gold");
+  }
+
   // --- Tabs ---
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {

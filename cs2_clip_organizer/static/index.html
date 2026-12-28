@@ -1,18 +1,105 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="tactical-gold">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CS2 Clip Organizer</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23de9b35'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='26' fill='%230b0f16'%3ECS2%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23f59e0b'/%3E%3Cstop offset='100%25' stop-color='%23ea580c'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='26' fill='%230b0f16'%3ECS2%3C/text%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("cs2_organizer_theme");
+        if (saved) document.documentElement.setAttribute("data-theme", saved);
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- Ambient Gradient Stage & CS2 Operator + Logo Watermark -->
+  <div class="bg-stage" aria-hidden="true">
+    <div class="bg-orb bg-orb-1"></div>
+    <div class="bg-orb bg-orb-2"></div>
+    <div class="bg-orb bg-orb-3"></div>
+    <div class="cs2-watermark">
+      <svg viewBox="0 0 760 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="presentation">
+        <defs>
+          <linearGradient id="cs2WmGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" style="stop-color: var(--wm-1)" />
+            <stop offset="52%" style="stop-color: var(--wm-2)" />
+            <stop offset="100%" style="stop-color: var(--wm-3)" />
+          </linearGradient>
+          <linearGradient id="cs2RingGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" style="stop-color: var(--wm-1); stop-opacity: 0.75" />
+            <stop offset="50%" style="stop-color: var(--wm-2); stop-opacity: 0.2" />
+            <stop offset="100%" style="stop-color: var(--wm-3); stop-opacity: 0.75" />
+          </linearGradient>
+        </defs>
+
+        <!-- Outer tactical HUD crosshair ring -->
+        <circle cx="380" cy="220" r="196" stroke="url(#cs2RingGrad)" stroke-width="2" stroke-dasharray="14 10" />
+        <circle cx="380" cy="220" r="168" stroke="url(#cs2WmGrad)" stroke-width="1.2" opacity="0.55" />
+        <line x1="380" y1="6" x2="380" y2="42" stroke="url(#cs2WmGrad)" stroke-width="2.5" />
+        <line x1="380" y1="398" x2="380" y2="434" stroke="url(#cs2WmGrad)" stroke-width="2.5" />
+        <line x1="154" y1="220" x2="196" y2="220" stroke="url(#cs2WmGrad)" stroke-width="2.5" />
+        <line x1="564" y1="220" x2="606" y2="220" stroke="url(#cs2WmGrad)" stroke-width="2.5" />
+
+        <!-- Slanted CS2 backdrop stripe -->
+        <polygon points="90,320 148,118 672,118 614,320" fill="url(#cs2WmGrad)" opacity="0.16" />
+        <polygon points="90,320 148,118 672,118 614,320" stroke="url(#cs2WmGrad)" stroke-width="2" opacity="0.55" />
+
+        <!-- Counter-Strike Tactical Operator Silhouette aiming rifle -->
+        <g fill="url(#cs2WmGrad)" transform="translate(152, 84) scale(1.18)">
+          <!-- Helmet & head -->
+          <path d="M104 34 C112 22, 134 22, 141 36 L145 48 L138 56 L108 55 L101 44 Z" />
+          <!-- Visor/headset contour -->
+          <path d="M137 42 L149 46 L146 53 L134 52 Z" opacity="0.9" />
+          <!-- Torso, tactical vest, shoulders & aiming arms -->
+          <path d="M98 60 L138 60 L156 76 L194 82 L212 84 L212 95 L186 98 L160 100 L146 112 L149 144 L96 146 L86 114 L74 96 L84 72 Z" />
+          <!-- Tactical rifle (M4/AK silhouette held ready) -->
+          <path d="M126 85 L278 78 L286 83 L286 89 L250 91 L248 97 L224 96 L220 112 L208 112 L210 95 L184 96 L178 122 L166 120 L170 97 L124 99 Z" />
+          <!-- Rifle optic & stock -->
+          <path d="M156 74 L196 73 L198 81 L154 82 Z" />
+          <path d="M88 86 L128 84 L126 101 L86 107 Z" />
+          <!-- Legs in tactical combat stance -->
+          <path d="M96 146 L122 146 L112 198 L104 244 L80 244 L86 194 Z" />
+          <path d="M124 146 L150 144 L172 194 L194 244 L166 244 L144 198 Z" />
+        </g>
+
+        <!-- Iconic Bold Italicized CS2 Typography -->
+        <text
+          x="492"
+          y="258"
+          text-anchor="middle"
+          font-family="'Segoe UI', 'Arial Black', Impact, sans-serif"
+          font-weight="900"
+          font-style="italic"
+          font-size="144"
+          letter-spacing="-6"
+          fill="url(#cs2WmGrad)"
+        >CS2</text>
+        <text
+          x="494"
+          y="294"
+          text-anchor="middle"
+          font-family="'Segoe UI', Inter, sans-serif"
+          font-weight="800"
+          font-size="17"
+          letter-spacing="10"
+          fill="url(#cs2WmGrad)"
+          opacity="0.85"
+        >COUNTER-STRIKE 2</text>
+      </svg>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark">CS2</div>
+        <div class="brand-mark">
+          <span>CS2</span>
+        </div>
         <div>
           <h1>CS2 Clip Organizer</h1>
           <p class="subtitle">Live Game State Integration &amp; Backlog Video Renamer</p>
@@ -20,6 +107,21 @@
       </div>
 
       <div class="topbar-actions">
+        <div class="theme-switcher" role="group" aria-label="Dashboard Theme">
+          <button type="button" class="theme-chip active" data-theme-choice="tactical-gold" title="CS2 Tactical Gold & Midnight">
+            <span class="swatch swatch-gold"></span>Gold
+          </button>
+          <button type="button" class="theme-chip" data-theme-choice="fade-doppler" title="CS2 Fade / Doppler Knife Gradient">
+            <span class="swatch swatch-fade"></span>Fade
+          </button>
+          <button type="button" class="theme-chip" data-theme-choice="ct-vs-t" title="CT vs T Esports Broadcast">
+            <span class="swatch swatch-ct-t"></span>CT/T
+          </button>
+          <button type="button" class="theme-chip" data-theme-choice="printstream" title="Printstream Obsidian Pearl">
+            <span class="swatch swatch-print"></span>Pearl
+          </button>
+        </div>
+
         <div id="gsi-pill" class="status-pill standby">
           <span class="dot"></span>
           <span id="gsi-pill-text">Waiting for CS2 GSI</span>
@@ -153,9 +255,9 @@
             <div class="field span-2">
               <label for="batch-speed">Speed Mode</label>
               <select id="batch-speed">
-                <option value="fast" selected>Fast (HUD Contact Sheet + Minimal Thinking — Recommended)</option>
-                <option value="balanced">Balanced (8 Frames + Low Thinking)</option>
-                <option value="thorough">Max Accuracy (14 Frames + Medium Thinking)</option>
+                <option value="fast" selected>Fast — HUD Sheet (Recommended)</option>
+                <option value="balanced">Balanced — 8 Frames</option>
+                <option value="thorough">Max Accuracy — 14 Frames</option>
               </select>
             </div>
 
