@@ -178,12 +178,84 @@
           <div class="card">
             <div class="card-header">
               <h2>Watched Clip Folders</h2>
-              <span id="watcher-badge" class="badge">Checking…</span>
+              <div class="toolbar-inline">
+                <button id="btn-toggle-live-custom" type="button" class="btn btn-secondary btn-sm">+ Add Custom Folder</button>
+                <span id="watcher-badge" class="badge">Checking…</span>
+              </div>
             </div>
             <p class="card-desc">
               New clips are organized automatically per folder rule — <strong>Cut / Move</strong> to an organized folder (no duplicates),
               <strong>Rename in place</strong>, or <strong>Copy</strong> to keep originals intact.
             </p>
+
+            <!-- Custom Output Location for All Live Clips -->
+            <div class="live-custom-box">
+              <div class="live-custom-title">
+                <span>Custom Destination Folder for Live Clips <span class="hint">(optional override)</span></span>
+              </div>
+              <div class="input-with-btn">
+                <input id="live-output-dir" type="text" placeholder="Leave blank to use each folder's rule, or pick a custom folder…" />
+                <button id="btn-browse-live-out" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+              </div>
+              <div class="toolbar-row" style="margin-top: 8px; gap: 10px;">
+                <select id="live-output-mode" style="width: auto; min-width: 170px;">
+                  <option value="move">Cut / Move (No Duplicates)</option>
+                  <option value="copy">Copy (Keep Original)</option>
+                </select>
+                <label class="checkbox-inline" style="font-size: 12.5px;">
+                  <input id="live-group-map" type="checkbox" />
+                  Map subfolders
+                </label>
+                <div class="spacer"></div>
+                <button id="btn-clear-live-out" type="button" class="btn btn-ghost btn-sm">Clear</button>
+                <button id="btn-save-live-out" type="button" class="btn btn-primary btn-sm">Save Location</button>
+              </div>
+            </div>
+
+            <!-- Inline Add Custom Live Watch Folder Form -->
+            <div id="live-add-folder-form" class="live-custom-box hidden">
+              <div class="live-custom-title">
+                <strong>Add Custom Live Watch Folder</strong>
+              </div>
+              <div class="form-grid" style="margin-top: 6px;">
+                <div class="field span-3">
+                  <label for="live-new-name">Folder Label</label>
+                  <input id="live-new-name" type="text" placeholder="e.g. Custom Live Clips / OBS" />
+                </div>
+                <div class="field span-3">
+                  <label for="live-new-mode">Action Mode</label>
+                  <select id="live-new-mode">
+                    <option value="move">Cut / Move to output folder</option>
+                    <option value="rename">Rename in place</option>
+                    <option value="copy">Copy to output folder</option>
+                  </select>
+                </div>
+                <div class="field span-6">
+                  <label for="live-new-src">Watch Source Folder (where clips are recorded)</label>
+                  <div class="input-with-btn">
+                    <input id="live-new-src" type="text" placeholder="D:\Clips\CS2_Raw" />
+                    <button id="btn-browse-live-new-src" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+                  </div>
+                </div>
+                <div class="field span-6">
+                  <label for="live-new-out">Output Folder (optional — for Cut/Move or Copy)</label>
+                  <div class="input-with-btn">
+                    <input id="live-new-out" type="text" placeholder="D:\Clips\CS2_Organized" />
+                    <button id="btn-browse-live-new-out" type="button" class="btn btn-secondary btn-sm">Browse…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="toolbar-row" style="margin-top: 10px;">
+                <label class="checkbox-inline" style="font-size: 12.5px;">
+                  <input id="live-new-group-map" type="checkbox" />
+                  Sort into Map subfolders
+                </label>
+                <div class="spacer"></div>
+                <button id="btn-cancel-live-custom" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+                <button id="btn-submit-live-custom" type="button" class="btn btn-primary btn-sm">Add &amp; Watch</button>
+              </div>
+            </div>
+
             <div id="watched-folders-list" class="folder-status-list"></div>
 
             <div class="sub-header">Live Activity Log</div>

@@ -204,10 +204,15 @@
             f.status === "watching"
               ? '<span class="badge emerald">Watching</span>'
               : '<span class="badge gold">Folder Missing</span>';
+          const destHtml =
+            f.output_dir && f.mode !== "rename"
+              ? `<div class="dest-path">→ ${escapeHtml(f.output_dir)}</div>`
+              : "";
           return `<div class="folder-status-item">
             <div>
               <div><strong>${escapeHtml(f.name)}</strong> <span class="badge muted">${modeLabel}</span></div>
               <div class="path">${escapeHtml(f.path)}</div>
+              ${destHtml}
             </div>
             ${statusBadge}
           </div>`;
@@ -313,9 +318,95 @@
       modelSel.appendChild(opt);
     }
     modelSel.value = chosenModel;
+    $("live-output-dir").value = cfg.live_output_dir || "";
+    $("live-output-mode").value = cfg.live_output_mode === "copy" ? "copy" : "move";
+    $("live-group-map").checked = Boolean(cfg.live_group_by_map);
     updateTemplatePreview();
     renderFolderEditors(cfg.watch_folders || []);
   }
+
+  $("btn-browse-live-out").addEventListener("click", () =>
+    browseFolderIntoInput($("live-output-dir"), "Select Custom Destination Folder for Live Clips")
+  );
+  $("btn-browse-live-new-src").addEventListener("click", () =>
+    browseFolderIntoInput($("live-new-src"), "Select Source Folder to Watch for Live Clips")
+  );
+  $("btn-browse-live-new-out").addEventListener("click", () =>
+    browseFolderIntoInput($("live-new-out"), "Select Output Folder for This Watch Rule")
+  );
+
+  async function saveLiveOutputLocation(clear = false) {
+    if (!state.config) return;
+    const outDir = clear ? "" : $("live-output-dir").value.trim();
+    const updated = {
+      ...state.config,
+      live_output_dir: outDir,
+      live_output_mode: $("live-output-mode").value,
+      live_group_by_map: $("live-group-map").checked,
+    };
+    try {
+      const saved = await api("/api/config", { method: "PUT", body: JSON.stringify(updated) });
+      state.config = saved;
+      populateSettingsUI(saved);
+      await loadStatus();
+      showToast(
+        outDir
+          ? `Live clips will now be saved to: ${outDir}`
+          : "Cleared custom live output folder — using per-folder rules.",
+        "success"
+      );
+    } catch (err) {
+      showToast(`Failed saving live folder: ${err.message}`, "error");
+    }
+  }
+
+  $("btn-save-live-out").addEventListener("click", () => saveLiveOutputLocation(false));
+  $("btn-clear-live-out").addEventListener("click", () => saveLiveOutputLocation(true));
+
+  $("btn-toggle-live-custom").addEventListener("click", () => {
+    $("live-add-folder-form").classList.toggle("hidden");
+  });
+  $("btn-cancel-live-custom").addEventListener("click", () => {
+    $("live-add-folder-form").classList.add("hidden");
+  });
+
+  $("btn-submit-live-custom").addEventListener("click", async () => {
+    if (!state.config) return;
+    const srcPath = $("live-new-src").value.trim();
+    if (!srcPath) {
+      showToast("Please choose a Watch Source Folder first.", "error");
+      return;
+    }
+    const newFolder = {
+      id: `custom-${Date.now().toString(36)}`,
+      name: $("live-new-name").value.trim() || "Custom Live Clips",
+      path: srcPath,
+      preset: "custom",
+      mode: $("live-new-mode").value,
+      output_dir: $("live-new-out").value.trim(),
+      group_by_map: $("live-new-group-map").checked,
+      enabled: true,
+    };
+    const updated = {
+      ...state.config,
+      watch_folders: [...(state.config.watch_folders || []), newFolder],
+    };
+    try {
+      const saved = await api("/api/config", { method: "PUT", body: JSON.stringify(updated) });
+      state.config = saved;
+      populateSettingsUI(saved);
+      populateBatchPresets(saved);
+      await loadStatus();
+      $("live-new-name").value = "";
+      $("live-new-src").value = "";
+      $("live-new-out").value = "";
+      $("live-new-group-map").checked = false;
+      $("live-add-folder-form").classList.add("hidden");
+      showToast(`Added "${newFolder.name}" and reloaded live watcher!`, "success");
+    } catch (err) {
+      showToast(`Failed adding live folder: ${err.message}`, "error");
+    }
+  });
 
   $("btn-fetch-models").addEventListener("click", async () => {
     const key = $("cfg-gemini-key").value.trim();

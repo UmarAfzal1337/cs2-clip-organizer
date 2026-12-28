@@ -38,6 +38,9 @@ class AppConfig(BaseModel):
     auto_process_live_clips: bool = True
     fallback_to_video_analyzer_on_live_miss: bool = False
     default_clip_lookback_seconds: int = 45
+    live_output_dir: str = ""
+    live_output_mode: FolderMode = "move"
+    live_group_by_map: bool = False
     analyzer_engine: AnalyzerEngine = "auto"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-helium"

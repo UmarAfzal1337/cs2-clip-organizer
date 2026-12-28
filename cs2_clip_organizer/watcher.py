@@ -132,18 +132,28 @@ class ClipWatcherService:
         observer = Observer()
         active: list[dict[str, str]] = []
 
-        for folder in self.config_manager.config.watch_folders:
+        cfg = self.config_manager.config
+        global_out = cfg.live_output_dir.strip()
+
+        for folder in cfg.watch_folders:
             if not folder.enabled or not folder.path.strip():
                 continue
             target = Path(folder.path).expanduser()
+            eff_mode = (
+                ("move" if cfg.live_output_mode == "rename" else cfg.live_output_mode)
+                if global_out
+                else folder.mode
+            )
+            eff_out = global_out or folder.output_dir
             if not target.exists() or not target.is_dir():
                 active.append(
                     {
                         "id": folder.id,
                         "name": folder.name,
                         "path": str(target),
+                        "output_dir": eff_out,
                         "status": "folder_missing",
-                        "mode": folder.mode,
+                        "mode": eff_mode,
                     }
                 )
                 continue
@@ -157,8 +167,9 @@ class ClipWatcherService:
                     "id": folder.id,
                     "name": folder.name,
                     "path": str(target),
+                    "output_dir": eff_out,
                     "status": "watching",
-                    "mode": folder.mode,
+                    "mode": eff_mode,
                 }
             )
 
@@ -257,12 +268,22 @@ class ClipWatcherService:
                 )
                 return
 
+            global_out = cfg.live_output_dir.strip()
+            if global_out:
+                effective_mode = "move" if cfg.live_output_mode == "rename" else cfg.live_output_mode
+                effective_output_dir = global_out
+                effective_group_by_map = bool(cfg.live_group_by_map or folder_cfg.group_by_map)
+            else:
+                effective_mode = folder_cfg.mode
+                effective_output_dir = folder_cfg.output_dir
+                effective_group_by_map = folder_cfg.group_by_map
+
             entry = self.file_organizer.apply_operation(
                 source_path=clip_path,
                 metadata=metadata,
-                mode=folder_cfg.mode,
-                output_dir=folder_cfg.output_dir,
-                group_by_map=folder_cfg.group_by_map,
+                mode=effective_mode,
+                output_dir=effective_output_dir,
+                group_by_map=effective_group_by_map,
                 template=cfg.filename_template,
                 date_format=cfg.date_format,
                 folder_name=folder_cfg.name,
@@ -270,8 +291,8 @@ class ClipWatcherService:
             self.mark_ignored(Path(entry.dest_path))
             action_verb = (
                 "Copied"
-                if folder_cfg.mode == "copy"
-                else ("Moved" if folder_cfg.mode == "move" else "Renamed")
+                if effective_mode == "copy"
+                else ("Moved" if effective_mode == "move" else "Renamed")
             )
             self._log_event(
                 f"{action_verb} {clip_path.name} → {Path(entry.dest_path).name}",

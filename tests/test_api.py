@@ -296,3 +296,56 @@ def test_apply_async_tracks_transfer_progress(tmp_path: Path):
     assert (out_dir / "Inferno" / "2026-12-25_Inferno_4K_AWP_1v2Clutch.mp4").exists()
 
 
+def test_live_custom_output_folder_routes_live_clips(tmp_path: Path, monkeypatch):
+    data_dir = tmp_path / "app_data"
+    src_dir = tmp_path / "nvidia_raw"
+    custom_live_out = tmp_path / "my_custom_live_clips"
+    src_dir.mkdir()
+
+    app = create_app(data_dir=data_dir, start_watcher=False)
+    client = TestClient(app)
+
+    # Configure custom live destination folder + custom watch folder via API
+    cfg = client.get("/api/config").json()
+    cfg["live_output_dir"] = str(custom_live_out)
+    cfg["live_output_mode"] = "move"
+    cfg["live_group_by_map"] = True
+    cfg["watch_folders"] = [
+        {
+            "id": "custom-live",
+            "name": "Custom Live Folder",
+            "path": str(src_dir),
+            "preset": "custom",
+            "mode": "rename",
+            "output_dir": "",
+            "group_by_map": False,
+            "enabled": True,
+        }
+    ]
+    put_resp = client.put("/api/config", json=cfg)
+    assert put_resp.status_code == 200
+    assert put_resp.json()["live_output_dir"] == str(custom_live_out)
+
+    # Simulate live 4K AK47 1v2 Clutch in CS2 GSI
+    sim = client.post(
+        "/api/gsi/simulate",
+        json={"map_name": "de_mirage", "kills": 4, "weapon": "weapon_ak47", "clutch_1v": 2},
+    )
+    assert sim.status_code == 200
+
+    # Trigger watcher clip processing directly with wait_for_file_ready bypassed
+    clip = src_dir / "Counter-Strike 2 2026.12.25 - 21.00.00.01.DVR.mp4"
+    clip.write_bytes(b"live_clip_bytes")
+    monkeypatch.setattr("cs2_clip_organizer.watcher.wait_for_file_ready", lambda p: True)
+
+    watcher = app.state.watcher
+    folder_cfg = app.state.config_manager.config.watch_folders[0]
+    watcher._process_new_clip(clip, folder_cfg, str(clip.resolve()))
+
+    # Verify original was cut/moved into custom_live_out/Mirage/...
+    assert not clip.exists()
+    expected = custom_live_out / "Mirage" / "2026-12-25_Mirage_4K_AK47_1v2Clutch.mp4"
+    assert expected.exists()
+
+
+
