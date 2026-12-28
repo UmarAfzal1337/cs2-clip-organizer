@@ -1223,6 +1223,19 @@
     }
   });
 
+  $("btn-create-shortcut").addEventListener("click", async () => {
+    const btn = $("btn-create-shortcut");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/system/create-shortcut", { method: "POST" });
+      showToast(res.message || "Desktop shortcut created!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // --- Clipboard & Reveal Helpers ---
   async function copyText(text, label = "Caption") {
     try {

@@ -86,3 +86,24 @@ def test_api_detect_and_browse_routes(tmp_path: Path, monkeypatch):
     r_browse = client.post("/api/system/browse-folder", json={"title": "Pick Folder"})
     assert r_browse.status_code == 200
     assert r_browse.json() == {"path": "D:/Clips/Counter-Strike 2", "cancelled": False}
+
+
+def test_generate_cs2_ico_and_app_window_launcher(tmp_path: Path, monkeypatch):
+    from cs2_clip_organizer.system_utils import generate_cs2_ico, open_dashboard_window
+
+    ico = generate_cs2_ico(tmp_path / "cs2.ico")
+    assert ico is not None and ico.exists() and ico.stat().st_size > 200
+
+    launched = []
+
+    def fake_popen(cmd, **kwargs):
+        launched.append(cmd)
+        return None
+
+    monkeypatch.setattr("cs2_clip_organizer.system_utils._find_chromium_app_browser", lambda: "msedge.exe")
+    monkeypatch.setattr("cs2_clip_organizer.system_utils.subprocess.Popen", fake_popen)
+
+    mode = open_dashboard_window("http://127.0.0.1:47200", prefer_app_window=True)
+    assert mode == "app_window"
+    assert launched == [["msedge.exe", "--app=http://127.0.0.1:47200", "--window-size=1380,860"]]
+

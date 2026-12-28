@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Build CS2 Clip Organizer EXE
+title Build CS2 Clip Organizer EXE (No Console)
 
 cd /d "%~dp0"
 
@@ -16,16 +16,25 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Building standalone CS2ClipOrganizer.exe...
+echo Generating CS2 app icon...
+".venv\Scripts\python.exe" -c "from pathlib import Path; from cs2_clip_organizer.system_utils import generate_cs2_ico; generate_cs2_ico(Path('build/cs2_clip_organizer.ico'))"
+
+set ICON_ARG=
+if exist "build\cs2_clip_organizer.ico" set ICON_ARG=--icon "build\cs2_clip_organizer.ico"
+
+echo Building standalone windowless CS2ClipOrganizer.exe...
 ".venv\Scripts\pyinstaller.exe" ^
     --noconfirm ^
     --onefile ^
+    --noconsole ^
+    %ICON_ARG% ^
     --name "CS2ClipOrganizer" ^
     --add-data "cs2_clip_organizer/static;cs2_clip_organizer/static" ^
     --hidden-import "uvicorn.logging" ^
     --hidden-import "uvicorn.loops.auto" ^
     --hidden-import "uvicorn.protocols.http.auto" ^
     --hidden-import "uvicorn.lifespan.on" ^
+    --hidden-import "pystray._win32" ^
     cs2_clip_organizer/main.py
 
 if errorlevel 1 (
@@ -35,5 +44,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo [SUCCESS] Built dist\CS2ClipOrganizer.exe
+echo [SUCCESS] Built windowless dist\CS2ClipOrganizer.exe (zero CMD window!)
 pause

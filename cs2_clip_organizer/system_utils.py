@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -438,4 +439,139 @@ def apply_git_update(repo_dir: Path | None = None) -> dict[str, Any]:
         "output": (proc.stdout or "").strip(),
         "message": f"Updated to {cur}! Restart CS2 Clip Organizer to load any backend changes.",
     }
+
+
+def _find_chromium_app_browser() -> str | None:
+    """Locate Microsoft Edge or Google Chrome to launch the dashboard as a chromeless desktop app window."""
+    candidates: list[Path] = []
+    if platform.system() == "Windows":
+        pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+        pf86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+        local = os.environ.get("LOCALAPPDATA", "")
+        candidates.extend(
+            [
+                Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ]
+        )
+        if local:
+            candidates.append(Path(local) / "Google" / "Chrome" / "Application" / "chrome.exe")
+            candidates.append(Path(local) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe")
+    else:
+        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"):
+            found = shutil.which(name)
+            if found:
+                return found
+
+    for path in candidates:
+        if path.exists():
+            return str(path)
+    return None
+
+
+def open_dashboard_window(url: str, prefer_app_window: bool = True) -> str:
+    """
+    Open the dashboard in a clean standalone desktop app window (Edge/Chrome --app mode,
+    no tabs or address bar), falling back to the system default browser.
+    """
+    import webbrowser
+
+    if prefer_app_window:
+        browser_exe = _find_chromium_app_browser()
+        if browser_exe:
+            try:
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen(
+                    [browser_exe, f"--app={url}", "--window-size=1380,860"],
+                    creationflags=creation_flags,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return "app_window"
+            except Exception:
+                pass
+
+    webbrowser.open(url)
+    return "browser"
+
+
+def generate_cs2_ico(target_path: Path) -> Path | None:
+    """Generate a crisp multi-size CS2 gold .ico icon using Pillow for Windows Desktop shortcuts."""
+    try:
+        from PIL import Image, ImageDraw  # type: ignore
+    except ImportError:
+        return None
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGBA", (256, 256), (11, 15, 22, 0))
+    draw = ImageDraw.Draw(img)
+    # Amber-gold rounded badge
+    draw.rounded_rectangle([12, 12, 244, 244], radius=54, fill=(222, 155, 53, 255), outline=(251, 191, 36, 255), width=8)
+    # Dark tactical inner slash
+    draw.polygon([(38, 192), (72, 64), (218, 64), (184, 192)], fill=(11, 15, 22, 255))
+    # Crosshair ticks
+    draw.line([(128, 28), (128, 52)], fill=(11, 15, 22, 255), width=8)
+    draw.line([(128, 204), (128, 228)], fill=(11, 15, 22, 255), width=8)
+    draw.line([(28, 128), (50, 128)], fill=(11, 15, 22, 255), width=8)
+    draw.line([(206, 128), (228, 128)], fill=(11, 15, 22, 255), width=8)
+    img.save(str(target_path), format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+    return target_path
+
+
+def create_windows_desktop_shortcut(data_dir: Path, repo_dir: Path | None = None) -> dict[str, str]:
+    """
+    Create a Windows Desktop .lnk shortcut that launches CS2 Clip Organizer silently
+    (via pythonw.exe --tray, zero CMD window) with a custom CS2 .ico icon.
+    """
+    if platform.system() != "Windows":
+        raise RuntimeError("Desktop shortcut creation is only supported on Windows.")
+
+    root = Path(repo_dir) if repo_dir else _repo_root()
+    venv_pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+    target_exe = str(venv_pythonw) if venv_pythonw.exists() else sys.executable.replace("python.exe", "pythonw.exe")
+    arguments = "-m cs2_clip_organizer.main --tray"
+
+    ico_path = generate_cs2_ico(Path(data_dir) / "cs2_clip_organizer.ico")
+    desktop = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
+    # Handle OneDrive redirected Desktop if present
+    onedrive_desktop = Path(os.environ.get("OneDrive", "")) / "Desktop"
+    if not desktop.exists() and onedrive_desktop.exists():
+        desktop = onedrive_desktop
+
+    shortcut_path = desktop / "CS2 Clip Organizer.lnk"
+
+    def _ps_esc(val: str) -> str:
+        return val.replace("'", "''")
+
+    icon_line = f"$s.IconLocation = '{_ps_esc(str(ico_path))},0'; " if ico_path and ico_path.exists() else ""
+    ps_script = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        f"$s = $ws.CreateShortcut('{_ps_esc(str(shortcut_path))}'); "
+        f"$s.TargetPath = '{_ps_esc(target_exe)}'; "
+        f"$s.Arguments = '{_ps_esc(arguments)}'; "
+        f"$s.WorkingDirectory = '{_ps_esc(str(root))}'; "
+        "$s.Description = 'CS2 Clip Organizer — Live GSI & Backlog Video Renamer'; "
+        f"{icon_line}"
+        "$s.Save()"
+    )
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+        creationflags=creation_flags,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"Failed creating Desktop shortcut: {err}")
+
+    return {
+        "shortcut_path": str(shortcut_path),
+        "icon_path": str(ico_path) if ico_path else "",
+        "message": f"Created Desktop shortcut: {shortcut_path}",
+    }
+
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import webbrowser
 from typing import Any, Callable
 
-from .system_utils import register_tray_notifier
+from .system_utils import open_dashboard_window, register_tray_notifier
 
 try:
     import pystray  # type: ignore
@@ -47,7 +47,10 @@ def run_tray_icon(
     if not HAS_TRAY:
         return False
 
-    def _open(_icon: Any, _item: Any) -> None:
+    def _open_app(_icon: Any, _item: Any) -> None:
+        open_dashboard_window(dashboard_url, prefer_app_window=True)
+
+    def _open_browser(_icon: Any, _item: Any) -> None:
         webbrowser.open(dashboard_url)
 
     def _toggle_pause(icon: Any, _item: Any) -> None:
@@ -67,7 +70,8 @@ def run_tray_icon(
         on_quit()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Open Dashboard", _open, default=True),
+        pystray.MenuItem("Open CS2 Clip Organizer", _open_app, default=True),
+        pystray.MenuItem("Open in Regular Browser", _open_browser),
         pystray.MenuItem(
             lambda _item: "Resume Live Watching" if is_paused_fn() else "Pause Live Watching",
             _toggle_pause,

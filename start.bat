@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title CS2 Clip Organizer
+title CS2 Clip Organizer Setup
 
 cd /d "%~dp0"
 
@@ -12,7 +12,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist ".venv\Scripts\python.exe" (
+if not exist ".venv\Scripts\pythonw.exe" (
     echo Creating Python virtual environment...
     python -m venv .venv
     if errorlevel 1 (
@@ -22,16 +22,14 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
-echo Installing / verifying dependencies...
-".venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+echo Checking / installing dependencies...
+".venv\Scripts\python.exe" -m pip install -q -r requirements.txt
 if errorlevel 1 (
     echo [ERROR] Failed installing dependencies.
     pause
     exit /b 1
 )
 
-echo.
-echo Starting CS2 Clip Organizer Dashboard...
-".venv\Scripts\python.exe" -m cs2_clip_organizer.main
-pause
+REM Launch silently in App Window + Windows System Tray and close CMD immediately!
+start "" ".venv\Scripts\pythonw.exe" -m cs2_clip_organizer.main --tray
+exit /b 0

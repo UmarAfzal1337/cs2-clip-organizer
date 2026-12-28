@@ -54,6 +54,7 @@ from .models import (
 from .system_utils import (
     apply_git_update,
     check_for_updates,
+    create_windows_desktop_shortcut,
     detect_recorder_folders,
     open_folder_dialog,
     reveal_in_file_manager,
@@ -369,6 +370,13 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
     def api_apply_update() -> dict[str, Any]:
         try:
             return apply_git_update()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/system/create-shortcut")
+    def api_create_desktop_shortcut() -> dict[str, str]:
+        try:
+            return create_windows_desktop_shortcut(data_dir=config_manager.data_dir)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
