@@ -50,6 +50,9 @@ class AppConfig(BaseModel):
     analyzer_engine: AnalyzerEngine = "auto"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-helium"
+    github_repo: str = "UmarAfzal1337/cs2-clip-organizer"
+    github_branch: str = "main"
+    github_token: str = ""
     watch_folders: list[WatchFolderConfig] = Field(default_factory=list)
 
 

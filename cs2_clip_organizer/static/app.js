@@ -341,6 +341,7 @@
     $("cfg-best-min-rating").value = cfg.best_highlights_min_rating || 8;
     $("cfg-best-folder").value = cfg.best_highlights_folder_name || "Best_Highlights";
     $("cfg-gemini-key").value = cfg.gemini_api_key || "";
+    $("cfg-github-token").value = cfg.github_token || "";
     const modelSel = $("cfg-gemini-model");
     const chosenModel = cfg.gemini_model || "gemini-helium";
     if (!Array.from(modelSel.options).some((o) => o.value === chosenModel)) {
@@ -509,6 +510,13 @@
     const isPwd = inp.type === "password";
     inp.type = isPwd ? "text" : "password";
     $("btn-toggle-key").textContent = isPwd ? "Hide" : "Show";
+  });
+
+  $("btn-toggle-gh-token").addEventListener("click", () => {
+    const inp = $("cfg-github-token");
+    const isPwd = inp.type === "password";
+    inp.type = isPwd ? "text" : "password";
+    $("btn-toggle-gh-token").textContent = isPwd ? "Hide" : "Show";
   });
 
   async function browseFolderIntoInput(inputEl, title) {
@@ -713,6 +721,7 @@
         best_highlights_folder_name: $("cfg-best-folder").value.trim() || "Best_Highlights",
         gemini_api_key: $("cfg-gemini-key").value.trim(),
         gemini_model: $("cfg-gemini-model").value,
+        github_token: $("cfg-github-token").value.trim(),
         watch_folders: collectFoldersFromUI(),
       };
       const saved = await api("/api/config", { method: "PUT", body: JSON.stringify(updated) });
@@ -1182,46 +1191,81 @@
     }
   });
 
-  // --- One-Click Check / Apply Updates ---
+  // --- One-Click Check / Apply Updates (Direct GitHub Directory Verification) ---
+  function setUpdateButtonsVisible(show, changedCount = 0) {
+    const label = changedCount > 0 ? `Update Now (${changedCount})` : "Update Now";
+    for (const id of ["btn-apply-update-top", "btn-apply-update"]) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.textContent = label;
+      btn.classList.toggle("hidden", !show);
+    }
+  }
+
   async function runCheckUpdates() {
+    const topCheck = $("btn-check-updates");
+    const cfgCheck = $("btn-check-updates-settings");
+    topCheck.disabled = true;
+    cfgCheck.disabled = true;
+    topCheck.textContent = "Checking…";
+    cfgCheck.textContent = "Checking…";
     try {
       const res = await api("/api/system/check-update");
       const statusEl = $("update-status-text");
-      const applyBtn = $("btn-apply-update");
+      if (res.error) {
+        statusEl.textContent = res.message || res.error;
+        setUpdateButtonsVisible(false);
+        showToast(res.message || res.error, "error");
+        return;
+      }
       if (res.update_available) {
         const preview = (res.commits || []).slice(0, 3).join(" • ");
-        statusEl.textContent = `${res.message}${preview ? ` (${preview})` : ""}`;
-        applyBtn.classList.remove("hidden");
-        showToast(`${res.message} Open Settings or click Install Update Now.`, "success");
+        const latestMsg = !preview && res.latest_message ? res.latest_message : preview;
+        statusEl.textContent = `${res.message}${latestMsg ? ` — "${latestMsg}"` : ""}`;
+        setUpdateButtonsVisible(true, Number(res.changed_count) || 0);
+        showToast(`${res.message} Click "Update Now" to install.`, "success");
       } else {
-        statusEl.textContent = res.message || "You are up to date.";
-        applyBtn.classList.add("hidden");
-        showToast(res.message || "You are up to date.", "success");
+        statusEl.textContent = res.message || "You are up to date with GitHub.";
+        setUpdateButtonsVisible(false);
+        showToast(res.message || "You are up to date with GitHub.", "success");
       }
     } catch (err) {
       showToast(`Update check failed: ${err.message}`, "error");
+    } finally {
+      topCheck.disabled = false;
+      cfgCheck.disabled = false;
+      topCheck.textContent = "Check Updates";
+      cfgCheck.textContent = "Check for Updates";
+    }
+  }
+
+  async function runApplyUpdate() {
+    const btns = [$("btn-apply-update-top"), $("btn-apply-update")].filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+      b.textContent = "Updating…";
+    });
+    try {
+      const res = await api("/api/system/apply-update", { method: "POST" });
+      $("update-status-text").textContent = res.message;
+      setUpdateButtonsVisible(false);
+      showToast(res.message, "success");
+    } catch (err) {
+      btns.forEach((b) => {
+        b.textContent = "Update Now";
+      });
+      showToast(err.message, "error");
+    } finally {
+      btns.forEach((b) => {
+        b.disabled = false;
+      });
     }
   }
 
   $("btn-check-updates").addEventListener("click", runCheckUpdates);
   $("btn-check-updates-settings").addEventListener("click", runCheckUpdates);
-
-  $("btn-apply-update").addEventListener("click", async () => {
-    const btn = $("btn-apply-update");
-    btn.disabled = true;
-    btn.textContent = "Updating…";
-    try {
-      const res = await api("/api/system/apply-update", { method: "POST" });
-      $("update-status-text").textContent = res.message;
-      btn.classList.add("hidden");
-      showToast(res.message, "success");
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Install Update Now";
-    }
-  });
+  $("btn-apply-update-top").addEventListener("click", runApplyUpdate);
+  $("btn-apply-update").addEventListener("click", runApplyUpdate);
 
   $("btn-create-shortcut").addEventListener("click", async () => {
     const btn = $("btn-create-shortcut");

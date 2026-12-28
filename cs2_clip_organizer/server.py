@@ -52,7 +52,7 @@ from .models import (
     SpeedPreset,
 )
 from .system_utils import (
-    apply_git_update,
+    apply_github_update,
     check_for_updates,
     create_windows_desktop_shortcut,
     detect_recorder_folders,
@@ -364,12 +364,22 @@ def create_app(data_dir: Path | None = None, start_watcher: bool = True) -> Fast
 
     @app.get("/api/system/check-update")
     def api_check_update() -> dict[str, Any]:
-        return check_for_updates()
+        cfg = config_manager.config
+        return check_for_updates(
+            github_repo=cfg.github_repo,
+            github_branch=cfg.github_branch,
+            github_token=cfg.github_token,
+        )
 
     @app.post("/api/system/apply-update")
     def api_apply_update() -> dict[str, Any]:
+        cfg = config_manager.config
         try:
-            return apply_git_update()
+            return apply_github_update(
+                github_repo=cfg.github_repo,
+                github_branch=cfg.github_branch,
+                github_token=cfg.github_token,
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

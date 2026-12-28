@@ -345,100 +345,338 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def check_for_updates(repo_dir: Path | None = None) -> dict[str, Any]:
-    """Check whether newer commits are available on the tracked Git remote branch."""
+def _git_blob_sha1(data: bytes) -> str:
+    """Compute the exact Git blob SHA-1 hash for raw bytes (matches GitHub's git/trees API)."""
+    import hashlib
+
+    header = f"blob {len(data)}\0".encode("utf-8")
+    return hashlib.sha1(header + data).hexdigest()
+
+
+def _local_file_matches_git_sha(local_path: Path, remote_sha: str) -> bool:
+    """Check if local file matches GitHub's Git blob SHA-1 (tolerating Windows CRLF checkout conversion)."""
+    if not local_path.exists() or not local_path.is_file():
+        return False
+    try:
+        raw = local_path.read_bytes()
+    except OSError:
+        return False
+    if _git_blob_sha1(raw) == remote_sha:
+        return True
+    # Windows ZIP/git checkouts may convert LF -> CRLF on text files; normalize before comparing
+    if b"\r\n" in raw:
+        normalized = raw.replace(b"\r\n", b"\n")
+        if _git_blob_sha1(normalized) == remote_sha:
+            return True
+    return False
+
+
+def _github_api_json(url: str, token: str = "", timeout: int = 15) -> dict[str, Any]:
+    """Fetch JSON from the GitHub REST API using stdlib urllib (zero extra deps)."""
+    import urllib.error
+    import urllib.request
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "CS2-Clip-Organizer-Updater",
+    }
+    if token.strip():
+        headers["Authorization"] = f"Bearer {token.strip()}"
+
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403, 404}:
+            raise RuntimeError(
+                f"GitHub API returned HTTP {exc.code}. If the repository is private, add a read-only GitHub token in Settings (or make the repo public)."
+            ) from exc
+        raise RuntimeError(f"GitHub API error (HTTP {exc.code}): {exc.reason}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"Could not reach GitHub: {exc}") from exc
+
+
+def _should_track_remote_path(rel_path: str) -> bool:
+    """Skip internal/non-app paths when comparing against the GitHub directory."""
+    if not rel_path or rel_path.startswith(".git/"):
+        return False
+    skip_prefixes = (".github/", ".venv/", "__pycache__/")
+    return not rel_path.startswith(skip_prefixes)
+
+
+def check_for_updates(
+    repo_dir: Path | None = None,
+    github_repo: str = "UmarAfzal1337/cs2-clip-organizer",
+    github_branch: str = "main",
+    github_token: str = "",
+) -> dict[str, Any]:
+    """
+    Verify directly against the GitHub repository directory tree whether local files are up to date.
+    Works for BOTH ZIP installs (no .git needed) and Git clones:
+      1. Queries GitHub's `/git/trees/{branch}?recursive=1` + latest commit metadata.
+      2. Compares each file's Git blob SHA-1 directly against local files (CRLF-safe).
+      3. Falls back cleanly to local `git fetch` if the repo is private and no GitHub token is set.
+    """
     root = Path(repo_dir) if repo_dir else _repo_root()
-    if not (root / ".git").exists():
+    is_git = (root / ".git").exists()
+    repo = (github_repo or "UmarAfzal1337/cs2-clip-organizer").strip().strip("/")
+    branch = (github_branch or "main").strip()
+    token = (github_token or os.environ.get("GITHUB_TOKEN") or "").strip()
+
+    # Primary path: verify directly against GitHub repository directory
+    try:
+        commit_info = _github_api_json(
+            f"https://api.github.com/repos/{repo}/commits/{branch}",
+            token=token,
+        )
+        latest_sha_full = str(commit_info.get("sha") or "")
+        latest_sha = latest_sha_full[:7]
+        commit_msg = str(((commit_info.get("commit") or {}).get("message") or "")).splitlines()[0].strip()
+
+        tree_data = _github_api_json(
+            f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1",
+            token=token,
+        )
+        entries = tree_data.get("tree") or []
+
+        changed_files: list[dict[str, str]] = []
+        checked_count = 0
+        for item in entries:
+            if item.get("type") != "blob":
+                continue
+            rel_path = str(item.get("path") or "")
+            remote_sha = str(item.get("sha") or "")
+            if not _should_track_remote_path(rel_path) or not remote_sha:
+                continue
+            checked_count += 1
+            local_file = root / rel_path
+            if not _local_file_matches_git_sha(local_file, remote_sha):
+                changed_files.append(
+                    {
+                        "path": rel_path,
+                        "sha": remote_sha,
+                        "status": "new" if not local_file.exists() else "modified",
+                    }
+                )
+
+        update_available = len(changed_files) > 0
+        file_names = [c["path"] for c in changed_files]
+        preview = ", ".join(file_names[:4]) + (f" +{len(file_names) - 4} more" if len(file_names) > 4 else "")
         return {
-            "is_git_repo": False,
+            "is_git_repo": is_git,
+            "method": "github_api",
+            "repo": repo,
+            "branch": branch,
+            "update_available": update_available,
+            "changed_count": len(changed_files),
+            "changed_files": changed_files,
+            "checked_files_count": checked_count,
+            "latest_commit": latest_sha,
+            "latest_message": commit_msg,
+            "message": (
+                f"Update available ({latest_sha}): {len(changed_files)} file(s) changed on GitHub ({preview})."
+                if update_available
+                else f"Up to date with GitHub ({branch} @ {latest_sha}) — all {checked_count} files match."
+            ),
+        }
+    except Exception as gh_exc:
+        # Fallback for private repos cloned via Git (uses user's existing Git credential manager)
+        if is_git:
+            try:
+                subprocess.run(
+                    ["git", "fetch", "--quiet"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                cur = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
+                ).strip()
+                upstream = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "@{u}"], cwd=str(root), text=True, stderr=subprocess.DEVNULL, timeout=10
+                ).strip()
+                behind_str = subprocess.check_output(
+                    ["git", "rev-list", "--count", "HEAD..@{u}"], cwd=str(root), text=True, timeout=10
+                ).strip()
+                behind = int(behind_str or "0")
+
+                commits: list[str] = []
+                changed_names: list[str] = []
+                if behind > 0:
+                    log_out = subprocess.check_output(
+                        ["git", "log", "--oneline", "-n", "10", "HEAD..@{u}"],
+                        cwd=str(root),
+                        text=True,
+                        timeout=10,
+                    )
+                    commits = [line.strip() for line in log_out.splitlines() if line.strip()]
+                    diff_out = subprocess.check_output(
+                        ["git", "diff", "--name-only", "HEAD..@{u}"],
+                        cwd=str(root),
+                        text=True,
+                        timeout=10,
+                    )
+                    changed_names = [line.strip() for line in diff_out.splitlines() if line.strip()]
+
+                return {
+                    "is_git_repo": True,
+                    "method": "git",
+                    "repo": repo,
+                    "branch": branch,
+                    "update_available": behind > 0,
+                    "behind_count": behind,
+                    "changed_count": len(changed_names),
+                    "changed_files": [{"path": p, "sha": "", "status": "modified"} for p in changed_names],
+                    "current_commit": cur,
+                    "latest_commit": upstream,
+                    "commits": commits,
+                    "message": (
+                        f"Update available ({cur} → {upstream}): {behind} new commit(s), {len(changed_names)} file(s) changed."
+                        if behind > 0
+                        else f"Up to date with GitHub ({cur})."
+                    ),
+                }
+            except Exception:
+                pass
+
+        return {
+            "is_git_repo": is_git,
+            "method": "github_api",
+            "repo": repo,
+            "branch": branch,
             "update_available": False,
-            "behind_count": 0,
-            "current_commit": "",
-            "latest_commit": "",
-            "commits": [],
-            "message": "Installed from ZIP (no .git directory). Re-download the latest ZIP from GitHub to update.",
+            "changed_count": 0,
+            "changed_files": [],
+            "error": str(gh_exc),
+            "message": str(gh_exc),
         }
 
+
+def _reinstall_requirements_if_needed(root: Path) -> bool:
+    """Install updated Python requirements into the local .venv if requirements.txt changed."""
+    req_file = root / "requirements.txt"
+    if not req_file.exists():
+        return False
+    venv_py = root / ".venv" / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
+    py_exe = str(venv_py) if venv_py.exists() else sys.executable
     try:
-        subprocess.run(
-            ["git", "fetch", "--quiet"],
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [py_exe, "-m", "pip", "install", "-q", "-r", str(req_file)],
+            cwd=str(root),
+            creationflags=creation_flags,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def apply_github_update(
+    repo_dir: Path | None = None,
+    github_repo: str = "UmarAfzal1337/cs2-clip-organizer",
+    github_branch: str = "main",
+    github_token: str = "",
+) -> dict[str, Any]:
+    """
+    Apply updates in-place without re-downloading the full ZIP:
+      - On a Git clone: runs `git pull --ff-only` cleanly.
+      - On a ZIP / non-Git install: downloads ONLY the changed/new files directly from
+        GitHub's Blob API and writes them into the project directory (never touching `.venv`).
+    """
+    import base64
+
+    root = Path(repo_dir) if repo_dir else _repo_root()
+    repo = (github_repo or "UmarAfzal1337/cs2-clip-organizer").strip().strip("/")
+    branch = (github_branch or "main").strip()
+    token = (github_token or os.environ.get("GITHUB_TOKEN") or "").strip()
+
+    # Path A: Git clone -> fast-forward pull keeps git history clean
+    if (root / ".git").exists():
+        req_before = (root / "requirements.txt").read_bytes() if (root / "requirements.txt").exists() else b""
+        proc = subprocess.run(
+            ["git", "pull", "--ff-only"],
             cwd=str(root),
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=45,
         )
-        cur = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
-        ).strip()
-        upstream = subprocess.check_output(
-            ["git", "rev-parse", "--short", "@{u}"], cwd=str(root), text=True, stderr=subprocess.DEVNULL, timeout=10
-        ).strip()
-        behind_str = subprocess.check_output(
-            ["git", "rev-list", "--count", "HEAD..@{u}"], cwd=str(root), text=True, timeout=10
-        ).strip()
-        behind = int(behind_str or "0")
+        if proc.returncode == 0:
+            cur = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
+            ).strip()
+            req_after = (root / "requirements.txt").read_bytes() if (root / "requirements.txt").exists() else b""
+            deps_updated = _reinstall_requirements_if_needed(root) if req_after != req_before else False
+            return {
+                "updated": True,
+                "method": "git",
+                "current_commit": cur,
+                "deps_updated": deps_updated,
+                "output": (proc.stdout or "").strip(),
+                "message": f"Updated to {cur}! Restart CS2 Clip Organizer to load all changes.",
+            }
+        # If git pull failed (e.g. git not configured) and we have API access, fall through to incremental blob sync
+        if not token:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"git pull failed: {err}")
 
-        commits: list[str] = []
-        if behind > 0:
-            log_out = subprocess.check_output(
-                ["git", "log", "--oneline", "-n", "10", "HEAD..@{u}"],
-                cwd=str(root),
-                text=True,
-                timeout=10,
-            )
-            commits = [line.strip() for line in log_out.splitlines() if line.strip()]
+    # Path B: Incremental file-by-file update directly from GitHub directory (no full ZIP!)
+    status = check_for_updates(
+        repo_dir=root,
+        github_repo=repo,
+        github_branch=branch,
+        github_token=token,
+    )
+    if not status.get("update_available"):
+        return {
+            "updated": False,
+            "method": "github_api",
+            "updated_files": [],
+            "message": status.get("message") or "Already up to date.",
+        }
 
-        return {
-            "is_git_repo": True,
-            "update_available": behind > 0,
-            "behind_count": behind,
-            "current_commit": cur,
-            "latest_commit": upstream,
-            "commits": commits,
-            "message": (
-                f"{behind} new update(s) available ({cur} → {upstream})."
-                if behind > 0
-                else f"You are up to date ({cur})."
-            ),
-        }
-    except Exception as exc:
-        return {
-            "is_git_repo": True,
-            "update_available": False,
-            "behind_count": 0,
-            "current_commit": "",
-            "latest_commit": "",
-            "commits": [],
-            "message": f"Could not check remote updates: {exc}",
-        }
+    updated_files: list[str] = []
+    root_resolved = root.resolve()
+    for item in status.get("changed_files") or []:
+        rel_path = item["path"]
+        blob_sha = item["sha"]
+        target = (root / rel_path).resolve()
+        # Safety: prevent path traversal outside app root
+        if root_resolved not in target.parents and target != root_resolved:
+            continue
+
+        blob = _github_api_json(
+            f"https://api.github.com/repos/{repo}/git/blobs/{blob_sha}",
+            token=token,
+        )
+        raw_b64 = str(blob.get("content") or "")
+        file_bytes = base64.b64decode(raw_b64)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file_bytes)
+        updated_files.append(rel_path)
+
+    deps_updated = False
+    if "requirements.txt" in updated_files:
+        deps_updated = _reinstall_requirements_if_needed(root)
+
+    latest = status.get("latest_commit") or branch
+    return {
+        "updated": True,
+        "method": "github_api",
+        "current_commit": latest,
+        "updated_files": updated_files,
+        "deps_updated": deps_updated,
+        "message": f"Updated {len(updated_files)} file(s) from GitHub ({latest})! Restart CS2 Clip Organizer to apply.",
+    }
 
 
 def apply_git_update(repo_dir: Path | None = None) -> dict[str, Any]:
-    """Pull fast-forward updates from origin using git pull --ff-only."""
-    root = Path(repo_dir) if repo_dir else _repo_root()
-    if not (root / ".git").exists():
-        raise RuntimeError("This copy was installed from a ZIP archive, not Git. Download the latest ZIP from GitHub.")
-
-    proc = subprocess.run(
-        ["git", "pull", "--ff-only"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"git pull failed: {err}")
-
-    cur = subprocess.check_output(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=str(root), text=True, timeout=10
-    ).strip()
-    return {
-        "updated": True,
-        "current_commit": cur,
-        "output": (proc.stdout or "").strip(),
-        "message": f"Updated to {cur}! Restart CS2 Clip Organizer to load any backend changes.",
-    }
+    """Backward-compatible alias for apply_github_update."""
+    return apply_github_update(repo_dir=repo_dir)
 
 
 def _find_chromium_app_browser() -> str | None:

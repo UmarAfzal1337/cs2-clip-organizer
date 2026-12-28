@@ -25,13 +25,14 @@ Make sure you have the following before installing:
 
 ### Step 1: Download the App
 Choose either option:
-- **Option A — Git (Recommended, enables one-click in-app updates):**
+- **Option A — Git:**
   ```bash
   git clone https://github.com/UmarAfzal1337/cs2-clip-organizer.git
   ```
 - **Option B — ZIP Download:**
   1. Click the green **`<> Code`** button on GitHub → **Download ZIP**.
   2. Extract the ZIP to a permanent folder (e.g., `C:\Tools\cs2-clip-organizer` — avoid leaving it in `Downloads` or `Temp`).
+  3. Future updates work directly inside the app via **Check Updates → Update Now** without ever re-downloading the ZIP.
 
 ---
 
@@ -102,8 +103,10 @@ Choose either option:
   - Click **Find Duplicates** to spot exact duplicate files or NVIDIA + Medal overlaps from the same round and reclaim disk space.
 - **Undo Anything (`History & Undo` tab):**
   - Every live rename, move, or copy is logged with one-click **Undo**.
-- **Updating the App:**
-  - Click **Check Updates** in the topbar (or Settings) → **Install Update Now** (when installed via Git).
+- **Updating the App (Direct GitHub Verification — No ZIP Re-Download):**
+  - Click **Check Updates** in the topbar (or Settings). The app checks your local files directly against the GitHub repository directory using Git file hashes and tells you whether you are up to date or which files changed.
+  - If an update is available, an **Update Now** button appears right in the topbar (and Settings). Clicking it updates **only the changed/new files** in-place (or runs `git pull --ff-only` on Git clones) and automatically installs new Python dependencies if `requirements.txt` changed — your `.venv` and saved settings stay untouched.
+  - *Note for private repos:* Git clones use your existing Git login automatically; ZIP installs on a **private** repo need a read-only GitHub token pasted once in **Settings & Folders → GitHub Token** (if the repo is public, zero token is needed).
 - **4 Gradient Themes:**
   - Switch anytime from the topbar between **Gold**, **Fade**, **CT/T**, and **Pearl**.
 

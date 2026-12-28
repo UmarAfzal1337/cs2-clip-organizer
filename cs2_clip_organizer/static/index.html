@@ -126,8 +126,11 @@
           <span class="dot"></span>
           <span id="gsi-pill-text">Waiting for CS2 GSI</span>
         </div>
-        <button id="btn-check-updates" class="btn btn-ghost btn-sm" title="Check GitHub for newer commits">
+        <button id="btn-check-updates" class="btn btn-ghost btn-sm" title="Verify local files directly against the GitHub directory">
           Check Updates
+        </button>
+        <button id="btn-apply-update-top" class="btn btn-success btn-sm hidden" title="Download only changed files from GitHub in-place">
+          Update Now
         </button>
         <button id="btn-simulate-gsi" class="btn btn-secondary" title="Inject a simulated Mirage 4K AK47 1v2 Clutch into live GSI">
           Simulate 4K Clutch
@@ -702,14 +705,21 @@
             <div class="divider"></div>
 
             <div class="field">
-              <label>App Launcher, Desktop Shortcut &amp; Updates</label>
+              <label>App Launcher, Desktop Shortcut &amp; GitHub Updates</label>
               <p id="update-status-text" class="hint">
-                Opens as a standalone App Window in your Windows System Tray (zero CMD window). Create a Desktop shortcut or double-click <code>CS2 Clip Organizer.vbs</code>.
+                Opens as a standalone App Window in your Windows System Tray (zero CMD window). <strong>Check Updates</strong> verifies local files directly against the GitHub directory and <strong>Update Now</strong> pulls only changed files — no ZIP re-download needed.
               </p>
               <div class="toolbar-inline" style="margin-top: 8px;">
                 <button id="btn-create-shortcut" type="button" class="btn btn-primary btn-sm">Create Desktop Shortcut (No CMD)</button>
                 <button id="btn-check-updates-settings" type="button" class="btn btn-secondary btn-sm">Check for Updates</button>
-                <button id="btn-apply-update" type="button" class="btn btn-success btn-sm hidden">Install Update Now</button>
+                <button id="btn-apply-update" type="button" class="btn btn-success btn-sm hidden">Update Now</button>
+              </div>
+              <div class="field" style="margin-top: 12px;">
+                <label for="cfg-github-token">GitHub Token (Optional — only needed for ZIP updates on a private repo)</label>
+                <div class="input-with-btn">
+                  <input id="cfg-github-token" type="password" placeholder="ghp_... or github_pat_... (leave blank for public repo or Git clone)" autocomplete="off" />
+                  <button id="btn-toggle-gh-token" type="button" class="btn btn-ghost btn-sm">Show</button>
+                </div>
               </div>
             </div>
           </div>
